@@ -136,3 +136,20 @@ console.log("PASS: more than 10 days and long activities retain all text and the
 const output = "node_modules/.cache/accomplishment-combined-review";
 fs.mkdirSync(output, { recursive: true }); fs.writeFileSync(path.join(output, "synthetic-combined.xlsx"), buffer);
 fs.writeFileSync(path.join(output, "synthetic-long.xlsx"), Buffer.from(await long.xlsx.writeBuffer()));
+
+const resizeText = "Desilting and clearing of canals, creeks, waterways, catch basins and drainage inlets; removal of silt, mud, plastics and other obstructions to restore flow and storage capacity, protect water sources and prepare drainage for the rains after El Nino.";
+fixture = makeProgram("autofit", resizeText);
+for (const width of [35, 68, 120]) {
+  const resizedBuffer = await generateAccomplishmentExcel(fixture.id, { selectedBarangays: ["Aplaya"], layout: { colCWidth: width } });
+  const resized = new ExcelJS.Workbook(); await resized.xlsx.load(resizedBuffer);
+  const sheet = resized.getWorksheet("APLAYA COMPLETION");
+  assert.equal(sheet.getCell("C14").value, resizeText + " (Area: Purok Test)", "Text must use native wrapping, without line breaks tied to the original column width");
+  assert.equal(sheet.getCell("C14").alignment.wrapText, true);
+  assert.equal(sheet.getCell("C14").isMerged, false, "Daily cells must support Excel AutoFit");
+  const resizedZip = await JSZip.loadAsync(resizedBuffer);
+  const sheetXml = await resizedZip.file("xl/worksheets/sheet2.xml").async("string");
+  const dailyRow = sheetXml.match(/<row\b[^>]*\br="14"[^>]*>/)[0];
+  assert.ok(!/customHeight="1"/.test(dailyRow), "The exported daily row must not lock its height after column resizing");
+  if (width === 68) fs.writeFileSync(path.join(output, "synthetic-autofit.xlsx"), resizedBuffer);
+}
+console.log("PASS: completion text stays unchanged at narrow/wide column sizes, with native wrapping and unlocked row heights.");

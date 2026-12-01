@@ -22,19 +22,22 @@ function issuedLine(): string {
 
 // Split long daily entries into printable continuation rows instead of clipping at Excel's height limit.
 function reportRows(label: string, text: string, width: number) {
-  const lines: string[] = [];
-  for (const paragraph of text.replace(/\r\n/g, "\n").split("\n")) {
+  const lines: { text: string; paragraph: number }[] = [];
+  for (const [paragraphIndex, paragraph] of text.replace(/\r\n/g, "\n").split("\n").entries()) {
     let line = "";
     for (const word of paragraph.split(/\s+/).filter(Boolean)) {
-      if (line && line.length + word.length + 1 > width) { lines.push(line); line = ""; }
+      if (line && line.length + word.length + 1 > width) { lines.push({ text: line, paragraph: paragraphIndex }); line = ""; }
       line += (line ? " " : "") + word;
     }
-    lines.push(line);
+    lines.push({ text: line, paragraph: paragraphIndex });
   }
   const rows = [];
   for (let i = 0; i < lines.length; i += 22) {
     const chunk = lines.slice(i, i + 22);
-    rows.push({ label: label + (i ? " (continued)" : ""), text: chunk.join("\n"), lines: chunk.length });
+    // Estimate height using visual lines, but preserve only actual paragraph breaks.
+    // Excel must be free to reflow the words when the user resizes a column.
+    const content = chunk.map((line, index) => (index ? chunk[index - 1].paragraph === line.paragraph ? " " : "\n" : "") + line.text).join("");
+    rows.push({ label: label + (i ? " (continued)" : ""), text: content, lines: chunk.length });
   }
   return rows;
 }
@@ -43,6 +46,7 @@ async function summaryWorkbook(program: ReportProgram, barangays: string[], opti
   const book = new ExcelJS.Workbook();
   await book.xlsx.readFile(path.join(process.cwd(), "public/templates/tupad-completion-report.xlsx"));
   const selected = new Set(barangays.map(completionBarangay));
+  const autoFitRows = new Map<string, Set<number>>();
   const edits = new Map(Object.entries(options.barangayEdits || {}).map(([key, value]) => [completionBarangay(key), value]));
   for (const sheet of [...book.worksheets]) {
     const key = completionBarangay(sheet.name);
@@ -118,8 +122,24 @@ async function summaryWorkbook(program: ReportProgram, barangays: string[], opti
     sheet.eachRow(row => { lastContentRow = row.number; });
     sheet.pageSetup = { ...sheet.pageSetup, orientation: "portrait", fitToPage: true, fitToWidth: 1, fitToHeight: 0, printArea: `A1:C${lastContentRow}`, printTitlesRow: `${firstRow - 1}:${firstRow - 1}` };
     sheet.name += " COMPLETION";
+    autoFitRows.set(sheet.name, new Set(rows.map((_, index) => firstRow + index)));
   }
-  return JSZip.loadAsync(await book.xlsx.writeBuffer());
+  const zip = await JSZip.loadAsync(await book.xlsx.writeBuffer());
+  // Keep the estimated initial height as a cache, rather than a manual row-height override.
+  const workbookXml = await zip.file("xl/workbook.xml")!.async("string");
+  const rels = await zip.file("xl/_rels/workbook.xml.rels")!.async("string");
+  const targets = new Map([...rels.matchAll(/<Relationship\b[^>]*\/>/g)].map(match => [attr(match[0], "Id"), attr(match[0], "Target")]));
+  for (const match of workbookXml.matchAll(/<sheet\b[^>]*\/>/g)) {
+    const rows = autoFitRows.get(attr(match[0], "name"));
+    const target = targets.get(attr(match[0], "r:id"));
+    if (!rows || !target) continue;
+    const file = target.startsWith("/") ? target.slice(1) : path.posix.normalize("xl/" + target);
+    const xml = await zip.file(file)!.async("string");
+    zip.file(file, xml.replace(/<row\b([^>]*\br="(\d+)"[^>]*)>/g, (original, attrs: string, number: string) => rows.has(Number(number))
+      ? `<row${attrs.replace(/\s+customHeight="[^"]*"/g, "")} customHeight="0">`
+      : original));
+  }
+  return zip;
 }
 
 /** Add the summary's styles without changing any existing photo style indices. */
