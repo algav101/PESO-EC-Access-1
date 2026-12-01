@@ -28,6 +28,11 @@ export interface CompletionProgram {
 }
 export interface CompletionDay { dayNumber: number; workDate: string; accomplishment: string }
 
+/** The selected batch's saved work plan is the reference for the official report. */
+export function buildBarangayWorkProgramDays(program: CompletionProgram, barangay: string): CompletionDay[] {
+  return buildBarangayCompletionDays({ ...program, accomplishmentPhotos: [], attendanceRecords: [] }, barangay);
+}
+
 // Do not use normalizeBarangayName's Paltic fallback for missing locations.
 export function completionBarangay(raw?: string | null): string {
   return raw?.trim() ? normalizeBarangayName(raw).toUpperCase() : "";

@@ -2,7 +2,8 @@ import JSZip from "jszip";
 import { readFile } from "fs/promises";
 import path from "path";
 import { DINGALAN_BARANGAYS } from "./utils";
-import { buildBarangayCompletionDays, completionBarangay, type CompletionProgram } from "./accomplishment-work-schedule";
+import { buildBarangayWorkProgramDays, completionBarangay, type CompletionProgram } from "./accomplishment-work-schedule";
+import { appendCompletionReportSheets } from "./completion-report-summary";
 import {
   barangayDocumentationPhotos,
   dimensions,
@@ -46,7 +47,10 @@ export interface CompletionReportOptions {
   layout?: ReportLayoutSettings;
 }
 
-interface ReportProgram extends CompletionProgram {
+export interface ReportProgram extends CompletionProgram {
+  programCode?: string;
+  programName?: string;
+  batchNumber?: string | null;
   accomplishmentPhotos: ReportPhoto[];
   startDate: string | null;
   endDate: string | null;
@@ -111,7 +115,7 @@ async function photoTemplateBuffer(): Promise<Buffer> {
 function ensureWrappedActivityStyle(stylesXml: string): { stylesXml: string; styleId: string } {
   const formats = stylesXml.match(/<cellXfs count="(\d+)">([\s\S]*?)<\/cellXfs>/);
   if (!formats) return { stylesXml, styleId: "6" };
-  const cells = [...formats[2].matchAll(/<xf\b[^>]*(?:\/>|>[\s\S]*?<\/xf>)/g)].map((m) => m[0]);
+  const cells = [...formats[2].matchAll(/<xf\b[^>]*\/>|<xf\b[^>]*>[\s\S]*?<\/xf>/g)].map((m) => m[0]);
   const wrappedStyle = `<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>`;
   const existing = cells.indexOf(wrappedStyle);
   if (existing >= 0) return { stylesXml, styleId: String(existing) };
@@ -146,7 +150,7 @@ function buildDayPages(
   const defaultHeader = `BRGY. ${barangayName.toUpperCase()}, ${(program.municipality || "DINGALAN").toUpperCase()}, ${(program.province || "AURORA").toUpperCase()}.`;
   const barangayHeader = brgyEdit?.barangayHeader?.trim() || defaultHeader;
 
-  const computedDays = buildBarangayCompletionDays(program, barangayName);
+  const computedDays = buildBarangayWorkProgramDays(program, barangayName);
   const dayDateMap = new Map<number, string>();
   for (const wd of program.workDays) {
     dayDateMap.set(wd.dayNumber, wd.workDate);
@@ -684,5 +688,6 @@ export async function populateCompletionReport(
       `</Types>`
   );
 
+  await appendCompletionReportSheets(outZip, program, targetBarangays, options);
   return outZip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }

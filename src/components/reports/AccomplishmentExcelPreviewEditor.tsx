@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
 } from "lucide-react";
 import { type PhotoStage } from "@/lib/geotag-canvas";
+import { AccomplishmentCompletionPreview } from "./AccomplishmentCompletionPreview";
 
 export interface PreviewDayRow {
   dayNumber: number;
@@ -150,6 +151,7 @@ export function AccomplishmentExcelPreviewEditor({
   onChangeLayout,
   onChangeDoc,
   onResetDoc,
+  onApplyHeaderToAll,
   onCleanAndFormatCurrent,
   onCleanAndFormatAll,
   selectedEntries,
@@ -163,6 +165,7 @@ export function AccomplishmentExcelPreviewEditor({
   onGoToPhotoPicker,
 }: Props) {
   const [draggingPhotoId, setDraggingPhotoId] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState<"completion" | "photos">("completion");
   const [dropHoverKey, setDropHoverKey] = useState<string | null>(null);
   const [activeDayFilter, setActiveDayFilter] = useState<number | "ALL">("ALL");
 
@@ -246,7 +249,7 @@ export function AccomplishmentExcelPreviewEditor({
       <div className="flex-1 flex flex-col items-center justify-center p-10 text-slate-500 gap-2 bg-slate-100">
         <RefreshCw className="w-6 h-6 animate-spin text-gov-blue" />
         <p className="text-xs font-bold">
-          Loading landscape accomplishment sheet preview for Barangay {activeBarangay}...
+          Loading accomplishment report preview for Barangay {activeBarangay}...
         </p>
       </div>
     );
@@ -324,8 +327,27 @@ export function AccomplishmentExcelPreviewEditor({
     { stage: "AFTER", colLetter: "E", badgeClass: "bg-emerald-600 text-white" },
   ];
 
+  const reportTabs = (
+    <div className="flex gap-2 bg-white border-b border-slate-300 px-4 py-2 shrink-0">
+      {(["completion", "photos"] as const).map(mode => (
+        <button key={mode} type="button" onClick={() => setPreviewMode(mode)}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold ${previewMode === mode ? "bg-gov-blue text-white" : "bg-slate-100 text-slate-700 hover:bg-slate-200"}`}>
+          {mode === "completion" ? "Completion Report" : "Photo Documentation"}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (previewMode === "completion") {
+    return <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      {reportTabs}
+      <AccomplishmentCompletionPreview barangay={activeBarangay} doc={doc} onChangeDoc={onChangeDoc} onReset={onResetDoc} onApplyHeaderToAll={onApplyHeaderToAll} />
+    </div>;
+  }
+
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-slate-200/90 overflow-hidden">
+      {reportTabs}
       {/* Top POBLACION Template Formatting & Arrangement Toolbar */}
       <div className="bg-white border-b border-slate-300 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5 shrink-0 shadow-xs">
         <div className="flex flex-wrap items-center gap-2.5">

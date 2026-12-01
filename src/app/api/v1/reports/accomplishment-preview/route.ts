@@ -5,7 +5,7 @@ import prisma from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { DINGALAN_BARANGAYS } from "@/lib/utils";
-import { buildBarangayCompletionDays, completionBarangay } from "@/lib/accomplishment-work-schedule";
+import { buildBarangayWorkProgramDays, completionBarangay } from "@/lib/accomplishment-work-schedule";
 
 function displayDate(raw?: string | null): string {
   if (!raw || !/^\d{4}-\d{2}-\d{2}/.test(raw)) return "";
@@ -112,7 +112,7 @@ export async function GET(request: Request) {
       const peopleCount = program.programBeneficiaries.filter(
         (pb) => completionBarangay(pb.beneficiary.barangay) === targetKey
       ).length;
-      const computedDays = buildBarangayCompletionDays(program, brgy);
+      const computedDays = buildBarangayWorkProgramDays(program, brgy);
 
       barangays[brgy] = {
         barangayHeader: `BRGY. ${brgy.toUpperCase()}, ${(program.municipality || "DINGALAN").toUpperCase()}, ${(program.province || "AURORA").toUpperCase()}.`,

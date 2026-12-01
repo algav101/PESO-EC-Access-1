@@ -146,8 +146,8 @@ export default function ReportCenterPage() {
     {
       id: "ACCOMPLISHMENT",
       title: "Multi-Barangay Accomplishment Report (.XLSX)",
-      refNote: "Landscape Folio · 6 Photos/Page",
-      description: "Official DOLE Aurora Field Office Landscape Accomplishment Photo Report (6 BEFORE/DURING/AFTER photos per page with BG TUPAD watermark). Select target work program, barangays, cross-program photos, and edit geotagging/texts before downloading.",
+      refNote: "Completion Report + Photo Documentation",
+      description: "One Excel file with a Completion Report and landscape Photo Documentation for each barangay. Daily accomplishments follow the selected batch's TUPAD work program, with 6 BEFORE/DURING/AFTER photos per page and the BG TUPAD watermark.",
       icon: Building,
       color: "text-blue-700 bg-blue-50",
       action: "Choose Photos & Configure Export",

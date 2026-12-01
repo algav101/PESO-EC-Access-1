@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import {
   X,
   Download,
@@ -150,6 +150,8 @@ export function AccomplishmentReportBuilderModal({
   const [defaultPreviewDocs, setDefaultPreviewDocs] = useState<Record<string, PreviewBarangayDoc>>({});
   const [workDayDates, setWorkDayDates] = useState<Map<number, string>>(new Map());
   const [previewLoading, setPreviewLoading] = useState<boolean>(false);
+  const [previewProgramId, setPreviewProgramId] = useState<string>("");
+  const previewRequest = useRef(0);
   const [layoutConfig, setLayoutConfig] = useState<PreviewLayoutConfig>({
     colCWidth: 68,
     textAlign: "left",
@@ -307,14 +309,20 @@ export function AccomplishmentReportBuilderModal({
   // Fetch editable Excel preview data (headers, beneficiary counts, Day 1-10 accomplishment texts)
   const fetchAccomplishmentPreview = useCallback(async (progId: string) => {
     if (!progId) return;
+    const request = ++previewRequest.current;
     setPreviewLoading(true);
+    setPreviewProgramId("");
+    setPreviewDocs({});
+    setDefaultPreviewDocs({});
     try {
       const res = await fetch(
         `/api/v1/reports/accomplishment-preview?programId=${encodeURIComponent(progId)}`,
         { cache: "no-store" }
       );
+      if (!res.ok) throw new Error("Failed to load the selected batch's work program report.");
       if (res.ok) {
         const data = await res.json();
+        if (request !== previewRequest.current) return;
         const docs: Record<string, PreviewBarangayDoc> = data.barangays || {};
         setDefaultPreviewDocs(docs);
         setPreviewDocs(JSON.parse(JSON.stringify(docs)));
@@ -323,11 +331,13 @@ export function AccomplishmentReportBuilderModal({
           wdMap.set(wd.dayNumber, wd.workDate);
         }
         setWorkDayDates(wdMap);
+        setPreviewProgramId(progId);
       }
     } catch (err) {
       console.error("Failed to fetch accomplishment preview:", err);
+      if (request === previewRequest.current) showFeedback("error", "Could not load the selected batch's report. Select the batch again to retry.");
     } finally {
-      setPreviewLoading(false);
+      if (request === previewRequest.current) setPreviewLoading(false);
     }
   }, []);
 
@@ -701,6 +711,10 @@ export function AccomplishmentReportBuilderModal({
 
   // Export customized Accomplishment Report (.XLSX) via POST /api/v1/reports/export
   const handleExportExcel = async () => {
+    if (previewProgramId !== targetProgramId || previewLoading || photosLoading) {
+      showFeedback("error", "Wait for the selected batch's report and photos to finish loading.");
+      return;
+    }
     if (!targetProgramId) {
       showFeedback("error", "Please select a target TUPAD Work Program.");
       return;
@@ -789,7 +803,7 @@ export function AccomplishmentReportBuilderModal({
 
       showFeedback(
         "success",
-        `Exported ${fileName} (${selectedBarangays.length} barangay sheet${selectedBarangays.length === 1 ? "" : "s"}, ${selectedPhotosPayload.length} photo${selectedPhotosPayload.length === 1 ? "" : "s"}).`
+        `Exported ${fileName}: completion report and photo documentation for ${selectedBarangays.length} barangay${selectedBarangays.length === 1 ? "" : "s"}, ${selectedPhotosPayload.length} photo${selectedPhotosPayload.length === 1 ? "" : "s"}.`
       );
     } catch (err: any) {
       showFeedback("error", err?.message || "Failed to generate Excel workbook.");
@@ -847,7 +861,7 @@ export function AccomplishmentReportBuilderModal({
               <button
                 type="button"
                 onClick={handleExportExcel}
-                disabled={exporting || selectedBarangays.length === 0 || !targetProgramId}
+                disabled={exporting || photosLoading || previewLoading || previewProgramId !== targetProgramId || selectedBarangays.length === 0 || !targetProgramId}
                 className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-xs rounded-xl flex items-center gap-2 shadow-lg transition cursor-pointer"
               >
                 {exporting ? (
@@ -905,7 +919,7 @@ export function AccomplishmentReportBuilderModal({
             <div className="text-[11px] text-slate-300 hidden md:block">
               {builderStep === "photos"
                 ? "Pick photos across any work program, then open Step 2 to edit texts, captions, and photo arrangement before downloading."
-                : "Edit accomplishment texts, header details, captions, column width, and drag-and-drop photo order — your exact arrangement downloads to Excel."}
+                : "Review the completion report and photo documentation. Both are included in one Excel file for the selected batch."}
             </div>
           </div>
 
