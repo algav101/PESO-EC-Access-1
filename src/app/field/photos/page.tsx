@@ -56,10 +56,12 @@ export default function PhotosPage() {
 
   const [programs, setPrograms] = useState<any[]>([]);
   const [selectedProgramId, setSelectedProgramId] = useState<string>("");
+  const isAllPrograms = selectedProgramId === "ALL";
   const [selectedBarangayFilter, setSelectedBarangayFilter] = useState<string>("ALL");
   const photoScope = useRef("");
   photoScope.current = selectedProgramId + "_" + selectedBarangayFilter;
   const photoRequest = useRef(0);
+  const workProgramRequest = useRef(0);
   const [photos, setPhotos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [photosLoading, setPhotosLoading] = useState<boolean>(true);
@@ -172,9 +174,12 @@ export default function PhotosPage() {
     if (selectedProgramId) {
       setSelectedPhotoIds([]);
       fetchPhotos(selectedProgramId, selectedBarangayFilter);
-      fetchWorkPrograms(selectedProgramId);
     }
   }, [selectedProgramId, selectedBarangayFilter]);
+
+  useEffect(() => {
+    if (selectedProgramId) fetchWorkPrograms(selectedProgramId);
+  }, [selectedProgramId, programs]);
 
   useMonitorRefresh(() => fetchPhotos(selectedProgramId, selectedBarangayFilter), Boolean(selectedProgramId), 30000);
 
@@ -248,25 +253,24 @@ export default function PhotosPage() {
   };
 
   const fetchWorkPrograms = async (progId: string) => {
-    try {
-      if (typeof navigator === "undefined" || navigator.onLine) {
-        const res = await fetch(`/api/v1/programs/${progId}/work-program`);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.workPrograms && data.workPrograms.length > 0) {
-            setWorkPrograms(data.workPrograms);
-            return;
+    const request = ++workProgramRequest.current;
+    const programIds = progId === "ALL" ? programs.map((p) => p.id) : [progId];
+    setWorkPrograms([]);
+    const plans = await Promise.all(programIds.map(async (programId) => {
+      try {
+        if (typeof navigator === "undefined" || navigator.onLine) {
+          const res = await fetch(`/api/v1/programs/${programId}/work-program`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.workPrograms?.length > 0) return data.workPrograms;
           }
         }
+      } catch (e) {
+        console.warn("Online work programs fetch failed, falling back to offline cache:", e);
       }
-    } catch (e) {
-      console.warn("Online work programs fetch failed, falling back to offline cache:", e);
-    }
 
-    // Offline fallback from Dexie
-    try {
-      const cachedItems = await offlineDb.cachedWorkProgramItems.where("programId").equals(progId).toArray();
-      if (cachedItems.length > 0) {
+      try {
+        const cachedItems = await offlineDb.cachedWorkProgramItems.where("programId").equals(programId).toArray();
         const grouped: Record<string, any[]> = {};
         cachedItems.forEach((it) => {
           const b = normalizeBarangayName(it.barangay);
@@ -274,16 +278,17 @@ export default function PhotosPage() {
           grouped[b].push(it);
         });
 
-        const wpList = Object.entries(grouped).map(([brgy, items]) => ({
-          id: `WP-${brgy}`,
+        return Object.entries(grouped).map(([brgy, items]) => ({
+          id: `WP-${programId}-${brgy}`,
           barangay: brgy,
           items,
         }));
-        setWorkPrograms(wpList);
+      } catch (err) {
+        console.error("Failed to load offline work programs:", err);
+        return [];
       }
-    } catch (err) {
-      console.error("Failed to load offline work programs:", err);
-    }
+    }));
+    if (request === workProgramRequest.current) setWorkPrograms(plans.flat());
   };
 
   const fetchPhotos = async (progId: string, brgyFilter?: string) => {
@@ -325,7 +330,7 @@ export default function PhotosPage() {
         const p = item.payload;
         if (!p || item.status === "SYNCED") return false;
         if (activeBrgy && activeBrgy !== "ALL" && normalizeBarangayName(p.barangay) !== normalizeBarangayName(activeBrgy)) return false;
-        if (progId && p.programId && p.programId !== progId) return false;
+        if (progId && progId !== "ALL" && p.programId && p.programId !== progId) return false;
         if (
           (user?.role === "TUPAD_COORDINATOR" || user?.role === "TUPAD_ASSISTING_DOCUMENTOR") &&
           user.assignedBarangay
@@ -632,6 +637,10 @@ export default function PhotosPage() {
   // Submit Geotagged Photo
   const handleSavePhoto = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedProgramId || isAllPrograms) {
+      showToast("Select a specific program before uploading photos.", "error");
+      return;
+    }
     if (!capturedImagePreview) {
       alert("Please capture or select a photo first!");
       return;
@@ -891,6 +900,10 @@ export default function PhotosPage() {
   };
 
   const handlePurgePhotos = async () => {
+    if (isAllPrograms && purgeType === "ALL_APPROVED") {
+      showToast("Select a specific program or select individual photos to prune.", "error");
+      return;
+    }
     setPurging(true);
     try {
       let url = "/api/v1/photos";
@@ -939,7 +952,7 @@ export default function PhotosPage() {
     try {
       const zip = new JSZip();
       const currentProg = programs.find((p) => p.id === selectedProgramId);
-      const progCode = currentProg?.programCode || "TUPAD";
+      const progCode = isAllPrograms ? "All_Programs" : currentProg?.programCode || "TUPAD";
 
       for (let i = 0; i < targetPhotos.length; i++) {
         const photo = targetPhotos[i];
@@ -1049,6 +1062,7 @@ export default function PhotosPage() {
   const currentProgram = programs.find((p) => p.id === selectedProgramId);
   const isDole = user?.role === "DOLE_COORDINATOR";
   const isAdmin = isAdminUser(user);
+  const canFilterBarangays = isAdmin || isDole || (user?.role === "PESO_STAFF" && !user.assignedBarangay);
 
   // Filter activities for active upload modal Barangay + Day
   const activeWp = (workPrograms || []).find(
@@ -1115,7 +1129,7 @@ export default function PhotosPage() {
   // Filter displayed photos by selected barangay, stage, work day, activity, and search query
   const displayedPhotos = useMemo(() => {
     return photos.filter((photo) => {
-      if (isAdmin && selectedBarangayFilter !== "ALL") {
+      if (canFilterBarangays && selectedBarangayFilter !== "ALL") {
         if (normalizeBarangayName(photo.barangay).toUpperCase() !== selectedBarangayFilter.toUpperCase()) {
           return false;
         }
@@ -1160,7 +1174,7 @@ export default function PhotosPage() {
       }
       return true;
     });
-  }, [photos, isAdmin, selectedBarangayFilter, selectedStageFilter, selectedDayFilter, selectedActivityFilter, activitySearchQuery]);
+  }, [photos, canFilterBarangays, selectedBarangayFilter, selectedStageFilter, selectedDayFilter, selectedActivityFilter, activitySearchQuery]);
 
   // Reset page when filters change
   useEffect(() => {
@@ -1282,7 +1296,7 @@ export default function PhotosPage() {
                 setPurgeType("SELECTED");
                 setIsPurgeModalOpen(true);
               }}
-              disabled={photos.length === 0}
+              disabled={photos.length === 0 || (isAllPrograms && selectedPhotoIds.length === 0)}
               className="px-3.5 py-2 bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-bold text-xs rounded-xl border border-slate-300 hover:border-rose-300 shadow-sm flex items-center space-x-1.5 transition disabled:opacity-50"
             >
               <HardDrive className="w-4 h-4 text-rose-600" />
@@ -1295,8 +1309,9 @@ export default function PhotosPage() {
               <button
                 type="button"
                 onClick={openWithGallery}
-                className="px-3.5 py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center space-x-1.5 transition active:scale-95 cursor-pointer border border-emerald-400/30"
-                title="Upload photos from computer files or phone gallery"
+                disabled={isAllPrograms}
+                className="px-3.5 py-2 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center space-x-1.5 transition active:scale-95 cursor-pointer border border-emerald-400/30 disabled:opacity-50 disabled:cursor-not-allowed"
+                title={isAllPrograms ? "Select a specific program before uploading photos" : "Upload photos from computer files or phone gallery"}
               >
                 <Upload className="w-4 h-4 text-emerald-200" />
                 <span>Upload from Computer / Files</span>
@@ -1305,8 +1320,9 @@ export default function PhotosPage() {
               <button
                 type="button"
                 onClick={openWithCamera}
-                className="px-3.5 py-2 bg-gov-blue hover:bg-gov-dark text-white font-extrabold text-xs rounded-xl shadow-md flex items-center space-x-1.5 transition active:scale-95 cursor-pointer"
-                title="Snap photo directly using device camera"
+                disabled={isAllPrograms}
+                className="px-3.5 py-2 bg-gov-blue hover:bg-gov-dark text-white font-extrabold text-xs rounded-xl shadow-md flex items-center space-x-1.5 transition active:scale-95 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                title={isAllPrograms ? "Select a specific program before taking photos" : "Snap photo directly using device camera"}
               >
                 <Camera className="w-4 h-4 text-gov-goldLight" />
                 <span>Snap Live Camera</span>
@@ -1332,6 +1348,7 @@ export default function PhotosPage() {
                 }}
                 className="px-3 py-1.5 text-xs font-bold border rounded-lg bg-slate-50 min-w-[220px]"
               >
+                <option value="ALL">All Programs</option>
                 {programs.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.programCode} - {p.programName}
@@ -1340,8 +1357,8 @@ export default function PhotosPage() {
               </select>
             </div>
 
-            {/* Admin Barangay Filter */}
-            {isAdmin && (
+            {/* Municipal-scope Barangay Filter */}
+            {canFilterBarangays && (
               <div className="flex items-center space-x-2">
                 <label className="text-xs font-bold text-slate-700 uppercase flex items-center space-x-1">
                   <Filter className="w-3.5 h-3.5 text-slate-400" />
@@ -1473,6 +1490,10 @@ export default function PhotosPage() {
             )}
           </div>
         </div>
+
+        {isAllPrograms && !isDole && can("photo.upload") && (
+          <p className="text-xs text-slate-500">Select a specific program to upload or take photos.</p>
+        )}
 
         {/* Second Filter Row: Dedicated Work Program & Activity Selection + Keyword Search */}
         <div className="pt-2.5 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/70 p-2.5 rounded-xl border border-slate-200/60">
@@ -1715,6 +1736,11 @@ export default function PhotosPage() {
 
                   {/* Card Footer / Details */}
                   <div className="p-4 space-y-2 text-xs">
+                    {isAllPrograms && (
+                      <p className="text-[11px] font-bold text-slate-500">
+                        {photo.program?.programCode || programs.find((p) => p.id === photo.programId)?.programCode || "Program"}
+                      </p>
+                    )}
                     <div className="flex justify-between items-center text-slate-600 text-[11px]">
                       <span className="font-bold text-gov-blue">
                         Work Day {photo.workDay?.dayNumber || 1} • Barangay {photo.barangay}
@@ -2586,6 +2612,7 @@ export default function PhotosPage() {
                     name="purgeScope"
                     checked={purgeType === "ALL_APPROVED"}
                     onChange={() => setPurgeType("ALL_APPROVED")}
+                    disabled={isAllPrograms}
                   />
                   <span className="text-xs font-semibold text-slate-800">
                     Purge All Approved Photos for this Program ({photos.filter((p) => p.status === "APPROVED").length})
