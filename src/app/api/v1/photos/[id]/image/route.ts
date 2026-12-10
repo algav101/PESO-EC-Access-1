@@ -19,17 +19,33 @@ export async function GET(request: Request, { params }: { params: { id: string }
 
     const { searchParams } = new URL(request.url);
     const isDownload = searchParams.get("download") === "true";
+    const hasVersion = Boolean(searchParams.get("v"));
 
-    const photo = await prisma.accomplishmentPhoto.findUnique({
-      where: { id: photoId },
-      select: {
-        id: true,
-        fileKey: true,
-        fileName: true,
-        barangay: true,
-        specificActivity: true,
-      },
-    });
+    let photo;
+    try {
+      photo = await prisma.accomplishmentPhoto.findUnique({
+        where: { id: photoId },
+        select: {
+          id: true,
+          fileKey: true,
+          fileName: true,
+          barangay: true,
+          specificActivity: true,
+        },
+      });
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      photo = await prisma.accomplishmentPhoto.findUnique({
+        where: { id: photoId },
+        select: {
+          id: true,
+          fileKey: true,
+          fileName: true,
+          barangay: true,
+          specificActivity: true,
+        },
+      });
+    }
 
     if (!photo || !photo.fileKey) {
       return new NextResponse("Photo not found", { status: 404 });
@@ -38,20 +54,25 @@ export async function GET(request: Request, { params }: { params: { id: string }
     const clientEtag = request.headers.get("if-none-match");
     const contentHash = crypto.createHash("sha1").update(photo.fileKey).digest("hex").slice(0, 16);
     const etag = `"${photo.id}-${contentHash}"`;
+    const cacheControl = isDownload
+      ? "private, no-store"
+      : hasVersion
+        ? "private, max-age=86400, immutable"
+        : "private, max-age=3600, stale-while-revalidate=86400";
 
     if (!isDownload && clientEtag && clientEtag === etag) {
       return new NextResponse(null, {
         status: 304,
         headers: {
           "ETag": etag,
-          "Cache-Control": "private, max-age=0, must-revalidate",
+          "Cache-Control": cacheControl,
         },
       });
     }
 
     // 1. If stored as Base64 Data URL (e.g. data:image/jpeg;base64,...)
     if (photo.fileKey.startsWith("data:")) {
-      const match = photo.fileKey.match(/^data:([^;]+);base64,(.+)$/);
+      const match = photo.fileKey.match(/^data:([^;]+);base64,([\s\S]+)$/);
       if (match) {
         const mimeType = match[1] || "image/jpeg";
         const base64Data = match[2];
@@ -61,7 +82,7 @@ export async function GET(request: Request, { params }: { params: { id: string }
           "Content-Type": mimeType,
           "Content-Length": buffer.length.toString(),
           "ETag": etag,
-          "Cache-Control": "private, max-age=0, must-revalidate",
+          "Cache-Control": cacheControl,
         };
 
         if (isDownload) {

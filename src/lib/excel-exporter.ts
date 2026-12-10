@@ -287,12 +287,15 @@ export interface AccomplishmentExportOptions {
   selectedPhotos?: SelectedReportPhotoInput[];
   barangayEdits?: Record<string, BarangayReportEdit>;
   layout?: ReportLayoutSettings;
+  clientEmbedPhotos?: boolean;
 }
 
 export async function generateAccomplishmentExcel(
   programId: string,
   options: AccomplishmentExportOptions = {}
 ): Promise<Buffer> {
+  const hasCustomSelection = Array.isArray(options.selectedPhotos);
+
   const program = await prisma.program.findUnique({
     where: { id: programId },
     include: {
@@ -301,28 +304,28 @@ export async function generateAccomplishmentExcel(
         select: { id: true, beneficiary: { select: { barangay: true } } },
       },
       workDays: { orderBy: { dayNumber: "asc" } },
-      accomplishmentPhotos: {
-        where: { status: options.approvedPhotosOnly ? "APPROVED" : { not: "REJECTED" } },
-        select: {
-          id: true,
-          workDayId: true,
-          workProgramItemId: true,
-          barangay: true,
-          specificActivity: true,
-          workArea: true,
-          status: true,
-          fileName: true,
-          capturedAt: true,
-          isPurged: true,
-          latitude: true,
-          longitude: true,
-        },
-        orderBy: [{ capturedAt: "asc" }, { id: "asc" }],
-      },
-      attendanceRecords: {
-        where: { activityName: { not: null } },
-        select: { workDayId: true, workProgramItemId: true, programBeneficiaryId: true, activityName: true, workArea: true },
-      },
+      ...(!hasCustomSelection
+        ? {
+            accomplishmentPhotos: {
+              where: { status: options.approvedPhotosOnly ? "APPROVED" : { not: "REJECTED" } },
+              select: {
+                id: true,
+                workDayId: true,
+                workProgramItemId: true,
+                barangay: true,
+                specificActivity: true,
+                workArea: true,
+                status: true,
+                fileName: true,
+                capturedAt: true,
+                isPurged: true,
+                latitude: true,
+                longitude: true,
+              },
+              orderBy: [{ capturedAt: "asc" }, { id: "asc" }],
+            },
+          }
+        : {}),
       tupadWorkPrograms: {
         include: { items: { orderBy: [{ dayNumber: "asc" }, { orderIndex: "asc" }] } },
       },
@@ -330,7 +333,12 @@ export async function generateAccomplishmentExcel(
   });
   if (!program) throw new Error("Program not found");
 
-  const hasCustomSelection = Array.isArray(options.selectedPhotos);
+  const normalizedProgram = {
+    ...program,
+    accomplishmentPhotos: (program as any).accomplishmentPhotos || [],
+    attendanceRecords: [],
+  };
+
   let customPhotosByBarangay: Map<string, DocumentationPhoto[]> | undefined;
 
   if (hasCustomSelection) {
@@ -419,33 +427,76 @@ export async function generateAccomplishmentExcel(
     }
   }
 
-  return populateCompletionReport(
-    program,
-    async (photo) => {
-      // Read one image at a time instead of retaining all multi-MB base64 strings in memory.
-      if (photo.isPurged) return null;
-      const record = await prisma.accomplishmentPhoto.findFirst({
+  const loadSinglePhoto = async (photo: ReportPhoto): Promise<string | null> => {
+    if (photo.isPurged) return null;
+    const record = await prisma.accomplishmentPhoto.findFirst({
+      where: hasCustomSelection
+        ? {
+            id: photo.id,
+            isPurged: false,
+            ...(options.approvedPhotosOnly ? { status: "APPROVED" } : {}),
+          }
+        : {
+            id: photo.id,
+            programId,
+            isPurged: false,
+            status: options.approvedPhotosOnly ? "APPROVED" : { not: "REJECTED" },
+          },
+      select: { fileKey: true },
+    });
+    return record?.fileKey || null;
+  };
+
+  const batchLoadPhotos = async (photos: ReportPhoto[]): Promise<Map<string, string | null>> => {
+    const map = new Map<string, string | null>();
+    const ids = [...new Set(photos.filter((p) => !p.isPurged).map((p) => p.id))];
+    if (ids.length === 0) return map;
+
+    if (typeof (prisma.accomplishmentPhoto as any).findMany === "function") {
+      const rows = await prisma.accomplishmentPhoto.findMany({
         where: hasCustomSelection
           ? {
-              id: photo.id,
+              id: { in: ids },
               isPurged: false,
               ...(options.approvedPhotosOnly ? { status: "APPROVED" } : {}),
             }
           : {
-              id: photo.id,
+              id: { in: ids },
               programId,
               isPurged: false,
               status: options.approvedPhotosOnly ? "APPROVED" : { not: "REJECTED" },
             },
-        select: { fileKey: true },
+        select: { id: true, fileKey: true },
       });
-      return record?.fileKey || null;
-    },
+
+      let needsSingleFallback = false;
+      for (const row of rows) {
+        if (row.fileKey === undefined) {
+          needsSingleFallback = true;
+        } else {
+          map.set(row.id, row.fileKey || null);
+        }
+      }
+      if (!needsSingleFallback) return map;
+    }
+
+    for (const photo of photos) {
+      if (photo.isPurged || map.has(photo.id)) continue;
+      map.set(photo.id, await loadSinglePhoto(photo));
+    }
+    return map;
+  };
+
+  return populateCompletionReport(
+    normalizedProgram,
+    loadSinglePhoto,
     {
       selectedBarangays: options.selectedBarangays,
       customPhotosByBarangay,
       barangayEdits: options.barangayEdits,
       layout: options.layout,
+      batchLoadPhotos,
+      clientEmbedPhotos: options.clientEmbedPhotos,
     }
   );
 }

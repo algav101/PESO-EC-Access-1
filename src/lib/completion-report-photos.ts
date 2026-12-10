@@ -11,6 +11,7 @@ export type ReportPhoto = CompletionProgram["accomplishmentPhotos"][number] & {
   longitude?: number | null;
 };
 export type PhotoLoader = (photo: ReportPhoto) => Promise<string | null>;
+export type BatchPhotoLoader = (photos: ReportPhoto[]) => Promise<Map<string, string | null>>;
 export interface SelectedReportPhotoInput {
   photoId: string;
   targetBarangay: string;
@@ -246,7 +247,7 @@ export async function appendPhotoDocumentation(
         const width = Math.round(size.width * scale), height = Math.round(size.height * scale);
         const id = pictures.length + 1, relation = `rId${id}`;
         const imageName = `${drawingName}Image${id}.${size.extension}`;
-        zip.file(`xl/media/${imageName}`, bytes);
+        zip.file(`xl/media/${imageName}`, bytes, { compression: "STORE" });
         imageRels.push(`<Relationship Id="${relation}" Type="${relNs}/image" Target="../media/${imageName}"/>`);
         pictures.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>${Math.round((8 + Math.max(0, (totalBoxWidthPx - width) / 2)) * 9525)}</xdr:colOff><xdr:row>${row - 1}</xdr:row><xdr:rowOff>${Math.round((8 + Math.max(0, (boxHeightPx - height) / 2)) * 9525)}</xdr:rowOff></xdr:from><xdr:ext cx="${width * 9525}" cy="${height * 9525}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id}" name="Photo ${id}" descr="${xmlText(label)}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${relation}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width * 9525}" cy="${height * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`);
         let types = await zip.file("[Content_Types].xml")!.async("string");
@@ -309,7 +310,7 @@ export async function appendPhotoDocumentation(
           const width = Math.round(size.width * scale), height = Math.round(size.height * scale);
           const id = pictures.length + 1, relation = `rId${id}`;
           const imageName = `${drawingName}Image${id}.${size.extension}`;
-          zip.file(`xl/media/${imageName}`, bytes);
+          zip.file(`xl/media/${imageName}`, bytes, { compression: "STORE" });
           imageRels.push(`<Relationship Id="${relation}" Type="${relNs}/image" Target="../media/${imageName}"/>`);
           pictures.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>${spec.colIdx}</xdr:col><xdr:colOff>${Math.round((6 + Math.max(0, (spec.widthPx - width) / 2)) * 9525)}</xdr:colOff><xdr:row>${row - 1}</xdr:row><xdr:rowOff>${Math.round((6 + Math.max(0, (boxHeightPx - height) / 2)) * 9525)}</xdr:rowOff></xdr:from><xdr:ext cx="${width * 9525}" cy="${height * 9525}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id}" name="Photo ${id}" descr="${xmlText(captions[idx])}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${relation}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width * 9525}" cy="${height * 9525}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`);
           let types = await zip.file("[Content_Types].xml")!.async("string");

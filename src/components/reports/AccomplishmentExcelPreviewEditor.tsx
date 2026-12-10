@@ -645,6 +645,8 @@ export function AccomplishmentExcelPreviewEditor({
                                     <img
                                       src={photo.imageUrl}
                                       alt={`${stage} ${cellAddr}`}
+                                      loading="lazy"
+                                      decoding="async"
                                       className={`w-full h-full ${
                                         layout.photoFitMode === "fill" ? "object-fill" : "object-contain"
                                       }`}

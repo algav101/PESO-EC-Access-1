@@ -8,10 +8,25 @@ import {
   barangayDocumentationPhotos,
   dimensions,
   imageBytes,
+  type BatchPhotoLoader,
   type DocumentationPhoto,
   type PhotoLoader,
   type ReportPhoto,
 } from "./completion-report-photos";
+import {
+  buildOneCellPictureXml,
+  CLIENT_EMBED_MANIFEST_FILE,
+  escapeXml,
+  PACKAGE_NS,
+  PHOTO_COL_WIDTH,
+  PHOTO_ROW_HEIGHT_PT,
+  REL_NS,
+  SPACER_COL_WIDTH,
+  type ClientEmbedManifest,
+  type EmbeddedMediaMeta,
+  type ManifestSheetEntry,
+  type ManifestSlotEntry,
+} from "./completion-report-drawing";
 
 export interface BarangayReportDayEdit {
   dayNumber?: number;
@@ -45,6 +60,8 @@ export interface CompletionReportOptions {
   customPhotosByBarangay?: Map<string, DocumentationPhoto[]>;
   barangayEdits?: Record<string, BarangayReportEdit>;
   layout?: ReportLayoutSettings;
+  batchLoadPhotos?: BatchPhotoLoader;
+  clientEmbedPhotos?: boolean;
 }
 
 export interface ReportProgram extends CompletionProgram {
@@ -58,26 +75,6 @@ export interface ReportProgram extends CompletionProgram {
   province: string;
   doleOffice: string | null;
 }
-
-const REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const PACKAGE_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
-
-// Exact photo slot geometry from the uploaded POBLACION sheet (landscape Folio 8.5" x 13", 6 photos/page):
-// Photo columns: A (col 0), C (col 2), E (col 4) with width 50.5703125 (~372px = 3,543,300 EMU)
-// Photo rows: row +6 (row 7) and row +8 (row 9) with height 212.65pt (~282px = 2,686,050 EMU)
-const SLOT_WIDTH_EMU = 3543300;
-const SLOT_HEIGHT_EMU = 2686050;
-const PHOTO_ROW_HEIGHT_PT = 212.65;
-const PHOTO_COL_WIDTH = 50.5703125;
-const SPACER_COL_WIDTH = 2.42578125;
-
-const escapeXml = (value: string) =>
-  value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
 
 function displayDateUpper(raw?: string | null): string {
   if (!raw || !/^\d{4}-\d{2}-\d{2}/.test(raw)) return "";
@@ -305,7 +302,7 @@ export async function populateCompletionReport(
   outZip.file("xl/styles.xml", stylesXml);
   outZip.file("xl/theme/theme1.xml", themeXml);
   outZip.file("xl/printerSettings/printerSettings1.bin", printerBin);
-  outZip.file("xl/media/bgTupad.jpeg", bgJpeg);
+  outZip.file("xl/media/bgTupad.jpeg", bgJpeg, { compression: "STORE" });
 
   // Resolve selected barangays (defaults to all 11 Dingalan barangays)
   const selectedBarangaySet =
@@ -346,25 +343,111 @@ export async function populateCompletionReport(
   const usedImageExtensions = new Set<string>(["jpeg"]);
   let globalImageCounter = 1;
 
-  for (let sheetIdx = 0; sheetIdx < targetBarangays.length; sheetIdx++) {
-    const brgyTitle = targetBarangays[sheetIdx];
+  // Pre-build pages for all selected barangays so we can batch-fetch unique photos cleanly
+  const sheetModels = targetBarangays.map((brgyTitle, sheetIdx) => {
     const sheetName = brgyTitle.toUpperCase();
     const brgyKey = completionBarangay(brgyTitle);
-    const sheetNum = sheetIdx + 1;
-    const sheetRelId = `rId${sheetNum}`;
     const brgyEdit = normalizedEdits.get(brgyKey);
-
     const photosForSheet = options.customPhotosByBarangay
       ? options.customPhotosByBarangay.get(brgyKey) || []
       : barangayDocumentationPhotos(program, brgyTitle);
-
     const pages = buildDayPages(brgyTitle, program, photosForSheet, brgyEdit, includeEmptyDays);
+    return {
+      brgyTitle,
+      sheetName,
+      sheetIdx,
+      sheetNum: sheetIdx + 1,
+      sheetRelId: `rId${sheetIdx + 1}`,
+      pages,
+    };
+  });
+
+  // Server-side batched photo embedding (skipped in clientEmbedPhotos skeleton mode)
+  const embeddedMediaByPhotoId = new Map<string, EmbeddedMediaMeta>();
+  if (!options.clientEmbedPhotos) {
+    const uniquePhotosById = new Map<string, ReportPhoto>();
+    for (const model of sheetModels) {
+      for (const page of model.pages) {
+        for (const slot of page.slots) {
+          const { photo } = slot.entry;
+          if (!photo.isPurged && !uniquePhotosById.has(photo.id)) {
+            uniquePhotosById.set(photo.id, photo);
+          }
+        }
+      }
+    }
+
+    const uniquePhotos = [...uniquePhotosById.values()];
+    const PHOTO_DB_CHUNK_SIZE = 12;
+    const chunks: ReportPhoto[][] = [];
+    for (let i = 0; i < uniquePhotos.length; i += PHOTO_DB_CHUNK_SIZE) {
+      chunks.push(uniquePhotos.slice(i, i + PHOTO_DB_CHUNK_SIZE));
+    }
+
+    const processChunk = async (chunk: ReportPhoto[]) => {
+      let keyMap: Map<string, string | null>;
+      if (options.batchLoadPhotos) {
+        keyMap = await options.batchLoadPhotos(chunk);
+      } else {
+        keyMap = new Map<string, string | null>();
+        const loaded = await Promise.all(
+          chunk.map(async (photo) => [photo.id, await loadPhoto(photo)] as const)
+        );
+        for (const [id, key] of loaded) keyMap.set(id, key);
+      }
+
+      // Decode & store raw bytes in ZIP with STORE compression (zero CPU waste on JPEGs),
+      // then let base64 strings be GC'd immediately before the next chunk.
+      await Promise.all(
+        chunk.map(async (photo) => {
+          const storedKey = keyMap.get(photo.id);
+          if (!storedKey) return;
+          try {
+            const bytes = await imageBytes(storedKey);
+            const size = dimensions(bytes);
+            if (size.width < 1 || size.height < 1) return;
+
+            const imageFile = `photo${globalImageCounter++}.${size.extension}`;
+            usedImageExtensions.add(size.extension);
+            outZip.file(`xl/media/${imageFile}`, bytes, { compression: "STORE" });
+            embeddedMediaByPhotoId.set(photo.id, {
+              imageFile,
+              extension: size.extension,
+              width: size.width,
+              height: size.height,
+            });
+          } catch (err) {
+            console.warn(`Skipping unembeddable photo ${photo.id}:`, err);
+          }
+        })
+      );
+    };
+
+    // Process up to 2 chunks concurrently to stay fast without overwhelming Supabase pooler or RAM
+    const CHUNK_CONCURRENCY = 2;
+    let nextChunkIdx = 0;
+    const workers = Array.from({ length: Math.min(CHUNK_CONCURRENCY, chunks.length) }, async () => {
+      while (nextChunkIdx < chunks.length) {
+        const idx = nextChunkIdx++;
+        await processChunk(chunks[idx]);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  const clientManifestSheets: ManifestSheetEntry[] = [];
+
+  for (const model of sheetModels) {
+    const { sheetName, sheetIdx, sheetNum, sheetRelId, pages } = model;
 
     const rowsXml: string[] = [];
     const mergesXml: string[] = [];
     const breaksXml: string[] = [];
     const picturesXml: string[] = [];
     const drawingRelsXml: string[] = [];
+    const mediaRelByFile = new Map<string, string>();
+    let nextRelNum = 1;
+    const manifestSlots: ManifestSlotEntry[] = [];
 
     for (let pIdx = 0; pIdx < pages.length; pIdx++) {
       const page = pages[pIdx];
@@ -485,60 +568,55 @@ export async function populateCompletionReport(
       // Embed up to 6 photos for this page at exact POBLACION slots (A7, C7, E7, A9, C9, E9)
       for (const slot of page.slots) {
         const { photo } = slot.entry;
-        const storedKey = photo.isPurged ? null : await loadPhoto(photo);
-        if (!storedKey) continue;
+        if (photo.isPurged) continue;
 
-        try {
-          const bytes = await imageBytes(storedKey);
-          const size = dimensions(bytes);
-          if (size.width < 1 || size.height < 1) continue;
+        const zeroBasedRow = baseRow + slot.rowOffset - 1;
+        const descrText =
+          slot.entry.customCaption ||
+          [page.dayHeader, slot.entry.stage, photo.workArea || ""].filter(Boolean).join(" — ");
 
-          const picId = picturesXml.length + 1;
-          const relId = `rId${picId}`;
-          const imageFile = `photo${globalImageCounter++}.${size.extension}`;
-          usedImageExtensions.add(size.extension);
-          outZip.file(`xl/media/${imageFile}`, bytes);
-          drawingRelsXml.push(
-            `<Relationship Id="${relId}" Type="${REL_NS}/image" Target="../media/${imageFile}"/>`
-          );
-
-          let cx = SLOT_WIDTH_EMU;
-          let cy = SLOT_HEIGHT_EMU;
-          let colOff = 0;
-          let rowOff = 0;
-          let picLocks = `<a:picLocks noChangeArrowheads="1"/>`;
-
-          if (photoFitMode === "contain") {
-            const scale = Math.min(SLOT_WIDTH_EMU / size.width, SLOT_HEIGHT_EMU / size.height);
-            cx = Math.round(size.width * scale);
-            cy = Math.round(size.height * scale);
-            colOff = Math.round((SLOT_WIDTH_EMU - cx) / 2);
-            rowOff = Math.round((SLOT_HEIGHT_EMU - cy) / 2);
-            picLocks = `<a:picLocks noChangeAspect="1" noChangeArrowheads="1"/>`;
-          }
-
-          const zeroBasedRow = baseRow + slot.rowOffset - 1;
-          const descr = escapeXml(
-            slot.entry.customCaption ||
-              [page.dayHeader, slot.entry.stage, photo.workArea || ""].filter(Boolean).join(" — ")
-          );
-
-          picturesXml.push(
-            `<xdr:oneCellAnchor>` +
-              `<xdr:from><xdr:col>${slot.colIdx}</xdr:col><xdr:colOff>${colOff}</xdr:colOff><xdr:row>${zeroBasedRow}</xdr:row><xdr:rowOff>${rowOff}</xdr:rowOff></xdr:from>` +
-              `<xdr:ext cx="${cx}" cy="${cy}"/>` +
-              `<xdr:pic>` +
-              `<xdr:nvPicPr><xdr:cNvPr id="${picId}" name="Picture ${picId}" descr="${descr}"/><xdr:cNvPicPr>${picLocks}</xdr:cNvPicPr></xdr:nvPicPr>` +
-              `<xdr:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>` +
-              `<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>` +
-              `</xdr:pic>` +
-              `<xdr:clientData/>` +
-              `</xdr:oneCellAnchor>`
-          );
-        } catch (err) {
-          console.warn(`Skipping unembeddable photo ${photo.id}:`, err);
+        if (options.clientEmbedPhotos) {
+          manifestSlots.push({
+            photoId: photo.id,
+            colIdx: slot.colIdx,
+            zeroBasedRow,
+            descr: descrText,
+          });
+          continue;
         }
+
+        const media = embeddedMediaByPhotoId.get(photo.id);
+        if (!media) continue;
+
+        let relId = mediaRelByFile.get(media.imageFile);
+        if (!relId) {
+          relId = `rId${nextRelNum++}`;
+          mediaRelByFile.set(media.imageFile, relId);
+          drawingRelsXml.push(
+            `<Relationship Id="${relId}" Type="${REL_NS}/image" Target="../media/${media.imageFile}"/>`
+          );
+        }
+
+        const picId = picturesXml.length + 1;
+        picturesXml.push(
+          buildOneCellPictureXml({
+            picId,
+            relId,
+            colIdx: slot.colIdx,
+            zeroBasedRow,
+            descr: descrText,
+            size: { width: media.width, height: media.height },
+            photoFitMode,
+          })
+        );
       }
+    }
+
+    if (options.clientEmbedPhotos && manifestSlots.length > 0) {
+      clientManifestSheets.push({
+        sheetNum,
+        slots: manifestSlots,
+      });
     }
 
     const lastRow = pages.length * 10;
@@ -689,5 +767,15 @@ export async function populateCompletionReport(
   );
 
   await appendCompletionReportSheets(outZip, program, targetBarangays, options);
+
+  if (options.clientEmbedPhotos) {
+    const manifest: ClientEmbedManifest = {
+      version: 1,
+      photoFitMode,
+      sheets: clientManifestSheets,
+    };
+    outZip.file(CLIENT_EMBED_MANIFEST_FILE, JSON.stringify(manifest));
+  }
+
   return outZip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }

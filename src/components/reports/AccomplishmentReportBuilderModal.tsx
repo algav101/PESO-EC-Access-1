@@ -43,6 +43,7 @@ import {
   type PreviewBarangayDoc,
   type PreviewLayoutConfig,
 } from "@/components/reports/AccomplishmentExcelPreviewEditor";
+import { assembleAccomplishmentWorkbookClient } from "@/lib/client-accomplishment-embed";
 
 interface ProgramSummary {
   id: string;
@@ -203,7 +204,22 @@ export function AccomplishmentReportBuilderModal({
   // Lightbox preview & Export state
   const [zoomPhoto, setZoomPhoto] = useState<PhotoRecord | null>(null);
   const [exporting, setExporting] = useState<boolean>(false);
+  const [exportProgress, setExportProgress] = useState<string>("");
+  const exportAbortRef = useRef<AbortController | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen && exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+    return () => {
+      if (exportAbortRef.current) {
+        exportAbortRef.current.abort();
+        exportAbortRef.current = null;
+      }
+    };
+  }, [isOpen]);
 
   const showFeedback = (type: "success" | "error", text: string) => {
     setFeedback({ type, text });
@@ -725,6 +741,9 @@ export function AccomplishmentReportBuilderModal({
     }
 
     setExporting(true);
+    setExportProgress("Preparing workbook...");
+    const abortController = new AbortController();
+    exportAbortRef.current = abortController;
     try {
       const selectedPhotosPayload = selectedBarangays.flatMap((brgy) =>
         (selectedByBarangay[brgy] || []).map((slot) => {
@@ -766,6 +785,7 @@ export function AccomplishmentReportBuilderModal({
       const res = await fetch("/api/v1/reports/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: abortController.signal,
         body: JSON.stringify({
           type: "ACCOMPLISHMENT",
           programId: targetProgramId,
@@ -773,11 +793,15 @@ export function AccomplishmentReportBuilderModal({
           selectedPhotos: selectedPhotosPayload,
           barangayEdits: barangayEditsPayload,
           layout: layoutConfig,
+          clientEmbedPhotos: selectedPhotosPayload.length > 0,
         }),
       });
 
       if (!res.ok) {
-        let errText = `Export failed (HTTP ${res.status})`;
+        let errText =
+          res.status === 504
+            ? "Export timed out on the server. Please retry or export fewer barangays at a time."
+            : `Export failed (HTTP ${res.status})`;
         try {
           const json = await res.json();
           if (json?.error) errText = json.error;
@@ -785,14 +809,34 @@ export function AccomplishmentReportBuilderModal({
         throw new Error(errText);
       }
 
-      const blob = await res.blob();
       const disposition = res.headers.get("content-disposition") || "";
       const nameMatch = disposition.match(/filename="([^"]+)"/i);
       const fileName =
         nameMatch?.[1] ||
         `TUPAD_Accomplishment_Report_${(targetProgram?.programCode || "Dingalan").replace(/[^A-Za-z0-9_-]/g, "_")}.xlsx`;
 
-      const url = URL.createObjectURL(blob);
+      let finalBlob = await res.blob();
+      let embeddedCount = selectedPhotosPayload.length;
+      let skippedCount = 0;
+
+      if (res.headers.get("x-peso-client-embed") === "1") {
+        const assembled = await assembleAccomplishmentWorkbookClient(
+          finalBlob,
+          (progress) => {
+            if (progress.phase === "photos") {
+              setExportProgress(`Embedding photos (${progress.completed}/${progress.total})...`);
+            } else {
+              setExportProgress("Packaging Excel...");
+            }
+          },
+          abortController.signal
+        );
+        finalBlob = assembled.blob;
+        embeddedCount = assembled.embeddedSlots;
+        skippedCount = assembled.skippedSlots;
+      }
+
+      const url = URL.createObjectURL(finalBlob);
       const a = document.createElement("a");
       a.href = url;
       a.download = fileName;
@@ -801,14 +845,23 @@ export function AccomplishmentReportBuilderModal({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
 
+      const skippedNote =
+        skippedCount > 0 ? ` (${skippedCount} unavailable photo${skippedCount === 1 ? "" : "s"} skipped)` : "";
+
       showFeedback(
         "success",
-        `Exported ${fileName}: completion report and photo documentation for ${selectedBarangays.length} barangay${selectedBarangays.length === 1 ? "" : "s"}, ${selectedPhotosPayload.length} photo${selectedPhotosPayload.length === 1 ? "" : "s"}.`
+        `Exported ${fileName}: completion report and photo documentation for ${selectedBarangays.length} barangay${selectedBarangays.length === 1 ? "" : "s"}, ${embeddedCount} photo${embeddedCount === 1 ? "" : "s"}${skippedNote}.`
       );
     } catch (err: any) {
-      showFeedback("error", err?.message || "Failed to generate Excel workbook.");
+      if (err?.name !== "AbortError") {
+        showFeedback("error", err?.message || "Failed to generate Excel workbook.");
+      }
     } finally {
+      if (exportAbortRef.current === abortController) {
+        exportAbortRef.current = null;
+      }
       setExporting(false);
+      setExportProgress("");
     }
   };
 
@@ -871,7 +924,7 @@ export function AccomplishmentReportBuilderModal({
                 )}
                 <span>
                   {exporting
-                    ? "Generating Excel..."
+                    ? exportProgress || "Generating Excel..."
                     : `Export Excel (${selectedBarangays.length} Brgy · ${totalSelectedForExport} Photos)`}
                 </span>
               </button>
@@ -1364,6 +1417,7 @@ export function AccomplishmentReportBuilderModal({
                               src={photo.imageUrl}
                               alt={photo.specificActivity || "Accomplishment photo"}
                               loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover"
                             />
 
@@ -1589,6 +1643,8 @@ export function AccomplishmentReportBuilderModal({
                         <img
                           src={photo.imageUrl}
                           alt="Selected thumbnail"
+                          loading="lazy"
+                          decoding="async"
                           onClick={() => setZoomPhoto(photo)}
                           className="w-20 h-14 rounded-lg object-cover bg-slate-900 shrink-0 cursor-pointer border border-slate-200"
                         />

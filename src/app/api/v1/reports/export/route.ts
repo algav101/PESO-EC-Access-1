@@ -130,6 +130,9 @@ export async function POST(request: Request) {
     const barangayEdits =
       body.barangayEdits && typeof body.barangayEdits === "object" ? body.barangayEdits : undefined;
     const layout = body.layout && typeof body.layout === "object" ? body.layout : undefined;
+    const useClientEmbed = Boolean(
+      body?.clientEmbedPhotos === true && selectedPhotos && selectedPhotos.length > 0
+    );
 
     const programMeta = await prisma.program.findUnique({
       where: { id: programId },
@@ -145,6 +148,7 @@ export async function POST(request: Request) {
       selectedPhotos,
       barangayEdits,
       layout,
+      clientEmbedPhotos: useClientEmbed,
     });
 
     await logAudit({
@@ -156,6 +160,7 @@ export async function POST(request: Request) {
         programCode: programMeta.programCode,
         selectedBarangays: selectedBarangays || "ALL_11",
         selectedPhotoCount: selectedPhotos ? selectedPhotos.length : "AUTO",
+        clientEmbedPhotos: useClientEmbed,
       },
     });
 
@@ -180,12 +185,17 @@ export async function POST(request: Request) {
       },
     });
 
+    const responseHeaders: Record<string, string> = {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "Content-Disposition": `attachment; filename="TUPAD_Accomplishment_Report_${safeCode}${brgySuffix}.xlsx"`,
+      "Cache-Control": "private, no-store",
+    };
+    if (useClientEmbed) {
+      responseHeaders["X-PESO-Client-Embed"] = "1";
+    }
+
     return new Response(stream, {
-      headers: {
-        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "Content-Disposition": `attachment; filename="TUPAD_Accomplishment_Report_${safeCode}${brgySuffix}.xlsx"`,
-        "Cache-Control": "private, no-store",
-      },
+      headers: responseHeaders,
     });
   } catch (error: any) {
     console.error("POST Report export error:", error);
