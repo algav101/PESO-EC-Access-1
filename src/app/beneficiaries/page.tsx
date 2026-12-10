@@ -45,7 +45,7 @@ import { BeneficiarySummaryDropdown } from "@/components/beneficiaries/Beneficia
 import { TableScrollWrapper } from "@/components/common/TableScrollWrapper";
 import { useAuth } from "@/context/AuthContext";
 import { offlineDb } from "@/lib/dexie";
-import { isAdminUser, isFieldCoordinator, canRecordMasterlistAttendance } from "@/lib/permissions";
+import { isAdminUser, isFieldCoordinator, canRecordMasterlistAttendance, filterVisibleProgramsForUser } from "@/lib/permissions";
 import {
   normalizeBarangayName,
   normalizeSitioName,
@@ -173,7 +173,7 @@ function BeneficiariesMasterlistContent() {
       // 1. If currently offline, load cached data from IndexedDB as fallback
       if (typeof window !== "undefined" && !navigator.onLine) {
         try {
-          const cachedProgs = await offlineDb.cachedPrograms.toArray();
+          const cachedProgs = filterVisibleProgramsForUser(await offlineDb.cachedPrograms.toArray(), user);
           if (cachedProgs && cachedProgs.length > 0) {
             setPrograms(cachedProgs);
             const activeProgId = resolveProgramSelection(cachedProgs, selectedProgram);
@@ -226,7 +226,7 @@ function BeneficiariesMasterlistContent() {
       const pRes = await fetch("/api/v1/programs");
       if (pRes.ok) {
         const pData = await pRes.json();
-        const progs = pData.programs || [];
+        const progs = filterVisibleProgramsForUser(pData.programs || [], user);
         setPrograms(progs);
         if (progs.length > 0) {
           const activeProgId = resolveProgramSelection(progs, selectedProgram);
@@ -785,7 +785,7 @@ function BeneficiariesMasterlistContent() {
               onChange={(e) => handleProgramChange(e.target.value)}
               className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 font-semibold focus:outline-none focus:border-gov-blue"
             >
-              {programs.map((p) => (
+              {filterVisibleProgramsForUser(programs, user).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.programCode} - {p.programName}
                 </option>

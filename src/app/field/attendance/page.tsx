@@ -4,7 +4,7 @@ import { useProgramSelection, resolveProgramSelection } from "@/lib/use-program-
 
 import { ScanRequestError, readScanResponse, type DetectedQrIdentity } from "@/lib/program-qr-slot";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock,
   QrCode,
@@ -34,7 +34,7 @@ import { QrScannerModal } from "@/components/scanner/QrScannerModal";
 import { FieldQrPassGeneratorModal } from "@/components/field/FieldQrPassGeneratorCard";
 import { useOffline } from "@/context/OfflineContext";
 import { useAuth } from "@/context/AuthContext";
-import { isAdminUser } from "@/lib/permissions";
+import { isAdminUser, filterVisibleProgramsForUser } from "@/lib/permissions";
 import { offlineDb, queueOfflineTransaction, recordOfflineAttendance, findBeneficiaryOffline, getOfflineQrIdentity } from "@/lib/dexie";
 import { format } from "date-fns";
 import {
@@ -50,6 +50,15 @@ export default function DailyAttendancePage() {
 
   const [programs, setPrograms] = useState<any[]>([]);
   const [selectedProgramId, setSelectedProgramId, programRef] = useProgramSelection();
+  const visiblePrograms = useMemo(
+    () => filterVisibleProgramsForUser(programs, user),
+    [programs, user]
+  );
+  useEffect(() => {
+    if (selectedProgramId && visiblePrograms.length > 0 && !visiblePrograms.some((p) => p.id === selectedProgramId)) {
+      setSelectedProgramId(pickDefaultProgram(visiblePrograms, ""));
+    }
+  }, [visiblePrograms, selectedProgramId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [detectedIdentity, setDetectedIdentity] = useState<DetectedQrIdentity | null>(null);
   useEffect(() => { setDetectedIdentity(null); }, [selectedProgramId]);
   const [workDays, setWorkDays] = useState<any[]>([]);
@@ -225,7 +234,7 @@ export default function DailyAttendancePage() {
         const res = await fetch("/api/v1/programs");
         if (res.ok) {
           const data = await res.json();
-          const progs = data.programs || [];
+          const progs = filterVisibleProgramsForUser(data.programs || [], user);
           if (progs.length > 0) {
             setPrograms(progs);
             // Keep offline work-day schedule cache fresh whenever programs load online
@@ -252,7 +261,7 @@ export default function DailyAttendancePage() {
 
     // Offline fallback from IndexedDB on installed unit
     try {
-      const cachedProgs = await offlineDb.cachedPrograms.toArray();
+      const cachedProgs = filterVisibleProgramsForUser(await offlineDb.cachedPrograms.toArray(), user);
       const allCachedWorkDays = await offlineDb.cachedWorkDays.toArray();
 
       const progsWithDays = cachedProgs.map((p) => ({
@@ -521,7 +530,7 @@ export default function DailyAttendancePage() {
             className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50 font-bold text-slate-900 focus:outline-none focus:border-gov-blue"
           >
             <option value="">Auto-detect QR program</option>
-              {programs.map((p) => (
+              {visiblePrograms.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.programCode} - {p.programName}
               </option>

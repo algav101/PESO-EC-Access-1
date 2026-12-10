@@ -6,7 +6,7 @@ import { getCachedMonitoring, includeLocalPending } from "@/lib/offline-monitori
 import { useMonitorRefresh } from "@/lib/use-monitor-refresh";
 import { ScanRequestError, readScanResponse, type DetectedQrIdentity } from "@/lib/program-qr-slot";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -40,6 +40,7 @@ import { ScanProgramLabel } from "@/components/scanner/ScanProgramLabel";
 import { QrScannerModal } from "@/components/scanner/QrScannerModal";
 import { FieldQrPassGeneratorModal } from "@/components/field/FieldQrPassGeneratorCard";
 import { useAuth } from "@/context/AuthContext";
+import { filterVisibleProgramsForUser } from "@/lib/permissions";
 import { useOffline } from "@/context/OfflineContext";
 import { offlineDb, queueOfflineTransaction, findBeneficiaryOffline, getOfflineQrIdentity, extractCleanQrToken } from "@/lib/dexie";
 import { formatDate, normalizeBarangayName } from "@/lib/utils";
@@ -61,6 +62,15 @@ function OrientationContent() {
   const [activeTab, setActiveTab] = useState<"scanner" | "monitoring">(initialTab);
   const [programs, setPrograms] = useState<any[]>([]);
   const [selectedProgramId, setSelectedProgramId, programRef] = useProgramSelection();
+  const visiblePrograms = useMemo(
+    () => filterVisibleProgramsForUser(programs, user),
+    [programs, user]
+  );
+  useEffect(() => {
+    if (selectedProgramId && visiblePrograms.length > 0 && !visiblePrograms.some((p) => p.id === selectedProgramId)) {
+      setSelectedProgramId(resolveProgramSelection(visiblePrograms));
+    }
+  }, [visiblePrograms, selectedProgramId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [detectedIdentity, setDetectedIdentity] = useState<DetectedQrIdentity | null>(null);
   useEffect(() => { setDetectedIdentity(null); }, [selectedProgramId]);
   const monitoringRequest = useRef(0);
@@ -101,7 +111,7 @@ function OrientationContent() {
         const res = await fetch("/api/v1/programs");
         if (res.ok) {
           const data = await res.json();
-          const progs = data.programs || [];
+          const progs = filterVisibleProgramsForUser(data.programs || [], user);
           if (progs.length > 0) {
             setPrograms(progs);
             if (!selectedProgramId) {
@@ -117,7 +127,7 @@ function OrientationContent() {
 
     // Offline fallback from IndexedDB
     try {
-      const cachedProgs = await offlineDb.cachedPrograms.toArray();
+      const cachedProgs = filterVisibleProgramsForUser(await offlineDb.cachedPrograms.toArray(), user);
       if (cachedProgs.length > 0) {
         setPrograms(cachedProgs);
         if (!selectedProgramId) {
@@ -425,7 +435,7 @@ function OrientationContent() {
             className="text-xs font-bold bg-white border border-slate-300 rounded-xl px-3 py-2 text-slate-800 shadow-xs focus:ring-2 focus:ring-gov-blue focus:border-gov-blue"
           >
             <option value="">Auto-detect QR program</option>
-              {programs.map((p) => (
+              {visiblePrograms.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.programCode} - {p.programName}
               </option>

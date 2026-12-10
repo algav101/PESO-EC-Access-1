@@ -21,7 +21,7 @@ import {
 import { formatTime } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useOffline } from "@/context/OfflineContext";
-import { isAdminUser } from "@/lib/permissions";
+import { isAdminUser, filterVisibleProgramsForUser } from "@/lib/permissions";
 import {
   normalizeBarangayName,
   normalizeSitioName,
@@ -222,7 +222,7 @@ function AttendanceMatrixContent() {
   const loadFromLocalCache = useCallback(
     async (progId?: string) => {
       try {
-        const cachedProgs = await offlineDb.cachedPrograms.toArray();
+        const cachedProgs = filterVisibleProgramsForUser(await offlineDb.cachedPrograms.toArray(), user);
         if (cachedProgs && cachedProgs.length > 0) {
           setPrograms(cachedProgs);
           const activeProgId = progId || selectedProgramId || cachedProgs[0].id;
@@ -323,7 +323,7 @@ function AttendanceMatrixContent() {
       const res = await fetch("/api/v1/programs");
       if (res.ok) {
         const data = await res.json();
-        const progs = data.programs || [];
+        const progs = filterVisibleProgramsForUser(data.programs || [], user);
         if (progs.length > 0) {
           setPrograms(progs);
           if (!selectedProgramId) {
@@ -468,7 +468,7 @@ function AttendanceMatrixContent() {
             }}
             className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50 font-bold focus:outline-none focus:border-gov-blue"
           >
-            {programs.map((p) => (
+            {filterVisibleProgramsForUser(programs, user).map((p) => (
               <option key={p.id} value={p.id}>
                 {p.programCode} - {p.programName}
               </option>

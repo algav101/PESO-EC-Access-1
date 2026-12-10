@@ -166,6 +166,18 @@ export function isAssistingDocumentor(user?: { role?: string } | null): boolean 
   return user?.role === "TUPAD_ASSISTING_DOCUMENTOR";
 }
 
+/** Closed work programs are hidden from Field Coordinators and Assisting Documentors. */
+export function filterVisibleProgramsForUser<T extends any[]>(
+  programs: T,
+  user?: { role?: string } | null
+): T {
+  if (!Array.isArray(programs)) return [] as unknown as T;
+  if (isFieldCoordinator(user)) {
+    return programs.filter((p: any) => String(p?.status || "").toUpperCase() !== "CLOSED") as T;
+  }
+  return programs;
+}
+
 export function hasPermission(role: string, permission: string): boolean {
   if (role === "DOMAIN_MASTER" || role === "PESO_ADMIN") return true;
   const list = PERMISSIONS[role as keyof typeof PERMISSIONS] || [];

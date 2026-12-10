@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getCurrentUser, hasPermission } from "@/lib/auth";
+import { isFieldCoordinator } from "@/lib/permissions";
 import { logAudit } from "@/lib/audit";
 import { getPhilippineTime } from "@/lib/utils";
 import { buildProgramWorkDays, ProgramScheduleError } from "@/lib/program-work-days";
@@ -13,6 +14,7 @@ export async function GET(request: Request) {
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
     const programs = await prisma.program.findMany({
+      where: isFieldCoordinator(user) ? { status: { not: "CLOSED" } } : undefined,
       orderBy: { createdAt: "desc" },
       include: {
         workDays: {

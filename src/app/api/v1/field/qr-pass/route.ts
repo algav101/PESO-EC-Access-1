@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
+import { isFieldCoordinator } from "@/lib/permissions";
 import { generateBeneficiaryToken, formatBeneficiaryQrPayload, generateQrDataUrl } from "@/lib/qr";
 import { normalizeQrSlot, registeredQrSlot } from "@/lib/program-qr-slot";
 import { assignBeneficiaryWorkArea, WorkProgramItemAllocation } from "@/lib/work-assignment";
@@ -86,6 +87,7 @@ async function handleQrPassSearch(params: {
 
   if (!program) {
     program = await prisma.program.findFirst({
+      where: isFieldCoordinator(user) ? { status: { not: "CLOSED" } } : undefined,
       orderBy: { createdAt: "desc" },
       include: {
         workDays: { orderBy: { dayNumber: "asc" } },

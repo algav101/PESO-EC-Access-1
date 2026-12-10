@@ -4,7 +4,7 @@ import { useProgramSelection, resolveProgramSelection } from "@/lib/use-program-
 
 import { ScanRequestError, readScanResponse, type DetectedQrIdentity } from "@/lib/program-qr-slot";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import {
   Banknote,
@@ -23,6 +23,7 @@ import { ScanProgramLabel } from "@/components/scanner/ScanProgramLabel";
 import { QrScannerModal } from "@/components/scanner/QrScannerModal";
 import { FieldQrPassGeneratorModal } from "@/components/field/FieldQrPassGeneratorCard";
 import { useAuth } from "@/context/AuthContext";
+import { filterVisibleProgramsForUser } from "@/lib/permissions";
 import { useOffline } from "@/context/OfflineContext";
 import { offlineDb, queueOfflineTransaction, findBeneficiaryOffline, getOfflineQrIdentity, extractCleanQrToken } from "@/lib/dexie";
 import { format } from "date-fns";
@@ -32,6 +33,15 @@ export default function PayoutScannerPage() {
   const { isOnline } = useOffline();
   const [programs, setPrograms] = useState<any[]>([]);
   const [selectedProgramId, setSelectedProgramId, programRef] = useProgramSelection();
+  const visiblePrograms = useMemo(
+    () => filterVisibleProgramsForUser(programs, user),
+    [programs, user]
+  );
+  useEffect(() => {
+    if (selectedProgramId && visiblePrograms.length > 0 && !visiblePrograms.some((p) => p.id === selectedProgramId)) {
+      setSelectedProgramId(resolveProgramSelection(visiblePrograms));
+    }
+  }, [visiblePrograms, selectedProgramId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [detectedIdentity, setDetectedIdentity] = useState<DetectedQrIdentity | null>(null);
   useEffect(() => { setDetectedIdentity(null); }, [selectedProgramId]);
 
@@ -55,6 +65,7 @@ export default function PayoutScannerPage() {
         }
       } catch {}
       if (!list.length) list = await offlineDb.cachedPrograms.toArray();
+      list = filterVisibleProgramsForUser(list, user);
       if (!cancelled) { setPrograms(list); setSelectedProgramId(resolveProgramSelection(list)); }
     })();
     return () => { cancelled = true; };
@@ -257,7 +268,7 @@ export default function PayoutScannerPage() {
         <label htmlFor="payout-program" className="block text-xs font-bold">TUPAD Program</label>
         <select id="payout-program" className="gov-input w-full" value={selectedProgramId} disabled={loading} onChange={(e) => setSelectedProgramId(e.target.value)}>
           <option value="">Auto-detect QR program</option>
-          {programs.map((p) => <option key={p.id} value={p.id}>{p.programCode} — {p.programName}</option>)}
+          {visiblePrograms.map((p) => <option key={p.id} value={p.id}>{p.programCode} — {p.programName}</option>)}
         </select>
         <p className="text-xs text-slate-500">Automatic ang work program detection mula sa registered QR. Sa detected program lamang ise-save ang payout.</p>
       </div>

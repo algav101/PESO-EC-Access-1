@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useMemo } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { isAdminUser, isFieldCoordinator } from "@/lib/permissions";
+import { isAdminUser, isFieldCoordinator, filterVisibleProgramsForUser } from "@/lib/permissions";
 import {
   FolderKanban,
   Users,
@@ -95,7 +95,7 @@ export default function FieldWorkProgramPage() {
       const res = await fetch("/api/v1/programs");
       if (res.ok) {
         const data = await res.json();
-        const progs = data.programs || [];
+        const progs = filterVisibleProgramsForUser(data.programs || [], user);
         setPrograms(progs);
         if (progs.length > 0) {
           setSelectedProgramId(progs[0].id);
@@ -377,7 +377,7 @@ export default function FieldWorkProgramPage() {
               onChange={(e) => setSelectedProgramId(e.target.value)}
               className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-slate-50 font-bold text-slate-800 focus:outline-none focus:border-gov-blue"
             >
-              {programs.map((p) => (
+              {filterVisibleProgramsForUser(programs, user).map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.programCode} - {p.programName}
                 </option>

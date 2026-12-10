@@ -6,7 +6,7 @@ import { getCachedMonitoring, includeLocalPending } from "@/lib/offline-monitori
 import { useMonitorRefresh } from "@/lib/use-monitor-refresh";
 import { ScanRequestError, readScanResponse, type DetectedQrIdentity } from "@/lib/program-qr-slot";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
@@ -45,6 +45,7 @@ import {
   type PendingReplacementAssessmentItem,
 } from "@/components/field/ReplacementApprovalModal";
 import { useAuth } from "@/context/AuthContext";
+import { filterVisibleProgramsForUser } from "@/lib/permissions";
 import { useOffline } from "@/context/OfflineContext";
 import {
   offlineDb,
@@ -81,6 +82,15 @@ function StubDistributionContent() {
   );
   const [programs, setPrograms] = useState<any[]>([]);
   const [selectedProgramId, setSelectedProgramId, programRef] = useProgramSelection();
+  const visiblePrograms = useMemo(
+    () => filterVisibleProgramsForUser(programs, user),
+    [programs, user]
+  );
+  useEffect(() => {
+    if (selectedProgramId && visiblePrograms.length > 0 && !visiblePrograms.some((p) => p.id === selectedProgramId)) {
+      setSelectedProgramId(resolveProgramSelection(visiblePrograms));
+    }
+  }, [visiblePrograms, selectedProgramId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [detectedIdentity, setDetectedIdentity] = useState<DetectedQrIdentity | null>(null);
   useEffect(() => { setDetectedIdentity(null); }, [selectedProgramId]);
   const monitoringRequest = useRef(0);
@@ -122,7 +132,7 @@ function StubDistributionContent() {
         const res = await fetch("/api/v1/programs");
         if (res.ok) {
           const data = await res.json();
-          const progs = data.programs || [];
+          const progs = filterVisibleProgramsForUser(data.programs || [], user);
           if (progs.length > 0) {
             setPrograms(progs);
             if (!selectedProgramId) {
@@ -141,7 +151,7 @@ function StubDistributionContent() {
 
     // Offline fallback from IndexedDB
     try {
-      const cachedProgs = await offlineDb.cachedPrograms.toArray();
+      const cachedProgs = filterVisibleProgramsForUser(await offlineDb.cachedPrograms.toArray(), user);
       if (cachedProgs.length > 0) {
         setPrograms(cachedProgs);
         if (!selectedProgramId) {
@@ -534,7 +544,7 @@ function StubDistributionContent() {
             className="gov-input max-w-xs text-xs"
           >
             <option value="">Auto-detect QR program</option>
-            {programs.map((p) => (
+            {visiblePrograms.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.programCode} — {p.programName}
               </option>
@@ -837,7 +847,7 @@ function StubDistributionContent() {
                 onChange={(e) => setSelectedProgramId(e.target.value)}
                 className="px-3 py-2 text-xs font-bold border border-slate-300 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:border-gov-blue w-full sm:w-80"
               >
-                {programs.map((p) => (
+                {visiblePrograms.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.programCode} — {p.programName}
                   </option>

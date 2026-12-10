@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { isAdminUser } from "@/lib/permissions";
+import { isAdminUser, filterVisibleProgramsForUser } from "@/lib/permissions";
 import {
   Camera,
   MapPin,
@@ -56,6 +56,15 @@ export default function PhotosPage() {
 
   const [programs, setPrograms] = useState<any[]>([]);
   const [selectedProgramId, setSelectedProgramId] = useState<string>("");
+  const visiblePrograms = useMemo(
+    () => filterVisibleProgramsForUser(programs, user),
+    [programs, user]
+  );
+  useEffect(() => {
+    if (selectedProgramId && selectedProgramId !== "ALL" && visiblePrograms.length > 0 && !visiblePrograms.some((p) => p.id === selectedProgramId)) {
+      setSelectedProgramId(visiblePrograms[0].id);
+    }
+  }, [visiblePrograms, selectedProgramId]);
   const isAllPrograms = selectedProgramId === "ALL";
   const [selectedBarangayFilter, setSelectedBarangayFilter] = useState<string>("ALL");
   const photoScope = useRef("");
@@ -217,7 +226,7 @@ export default function PhotosPage() {
         const res = await fetch("/api/v1/programs");
         if (res.ok) {
           const data = await res.json();
-          const progs = data.programs || [];
+          const progs = filterVisibleProgramsForUser(data.programs || [], user);
           if (progs.length > 0) {
             setPrograms(progs);
             setSelectedProgramId((prev) => prev || progs[0].id);
@@ -231,7 +240,7 @@ export default function PhotosPage() {
 
     // Offline fallback from IndexedDB on installed unit
     try {
-      const cachedProgs = await offlineDb.cachedPrograms.toArray();
+      const cachedProgs = filterVisibleProgramsForUser(await offlineDb.cachedPrograms.toArray(), user);
       const allCachedWorkDays = await offlineDb.cachedWorkDays.toArray();
 
       const progsWithDays = cachedProgs.map((p) => ({
@@ -1349,7 +1358,7 @@ export default function PhotosPage() {
                 className="px-3 py-1.5 text-xs font-bold border rounded-lg bg-slate-50 min-w-[220px]"
               >
                 <option value="ALL">All Programs</option>
-                {programs.map((p) => (
+                {visiblePrograms.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.programCode} - {p.programName}
                   </option>
