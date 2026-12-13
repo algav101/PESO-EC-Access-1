@@ -1,3 +1,5 @@
+import { unstable_cache } from "next/cache";
+import { summarizeDemographics } from "@/lib/landing-demographics";
 import React from "react";
 import prisma from "@/lib/prisma";
 import { PesoLogo } from "@/components/layout/PesoLogo";
@@ -27,28 +29,32 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function LandingPage() {
-  let programBeneficiaries: any[] = [];
-
-  try {
-    programBeneficiaries = await prisma.programBeneficiary.findMany({
-      select: {
-        id: true,
-        beneficiary: {
-          select: {
-            barangay: true,
-            sitio: true,
-            sex: true,
-            age: true,
-            isSenior: true,
-            isPwd: true,
-            isIp: true,
-            is4Ps: true,
-          },
+const getSummary = unstable_cache(async () => {
+  const rows = await prisma.programBeneficiary.findMany({
+    select: {
+      beneficiary: {
+        select: {
+          barangay: true,
+          sitio: true,
+          sex: true,
+          age: true,
+          isSenior: true,
+          isPwd: true,
+          isIp: true,
+          is4Ps: true,
         },
       },
-    });
+    },
+  });
+  return summarizeDemographics(rows);
+}, ["landing-demographics-v1"], { revalidate: 60 });
+
+export default async function LandingPage() {
+  let summary;
+  try {
+    summary = await getSummary();
   } catch (error) {
+    summary = summarizeDemographics([]);
     console.error("Landing page demographics beneficiaries query fallback:", error);
   }
 
@@ -115,7 +121,7 @@ export default async function LandingPage() {
           {/* Authentic PESO Official Seal & Official PESO EC Access Emblem Logo */}
           <div className="flex items-center gap-3 shrink-0">
             <img
-              src="/images/peso-eccess-chrome-emblem.png"
+              src="/images/peso-eccess-chrome-emblem.png" srcSet="/images/peso-eccess-chrome-emblem-256.png 1x"
               alt="Official PESO EC Access Emblem Logo"
               className="w-14 h-14 sm:w-16 sm:h-16 object-contain rounded-2xl shadow-xs border border-slate-200 hover:scale-105 transition-transform"
             />
@@ -139,7 +145,7 @@ export default async function LandingPage() {
 
 
       {/* 8. Demographics of Ongoing TUPAD Program (Replicating Masterlist Summary Tabulation & Features) */}
-      <OngoingTupadDemographicsSection beneficiaries={programBeneficiaries} />
+      <OngoingTupadDemographicsSection summaryData={summary} />
 
       <FacebookUpdatesSection pageUrl="https://www.facebook.com/profile.php?id=100077407929199" accountType="PAGE" />
 
@@ -150,7 +156,7 @@ export default async function LandingPage() {
             {/* Left: Bagong Pilipinas logo and Republic attribution */}
             <div className="md:col-span-4 flex items-start gap-4">
               <img
-                src="/images/bagong-pilipinas-transparent.png"
+                loading="lazy" src="/images/bagong-pilipinas-transparent.png"
                 alt="Bagong Pilipinas Logo"
                 className="w-20 h-20 sm:w-24 sm:h-24 object-contain shrink-0"
               />
@@ -223,7 +229,7 @@ export default async function LandingPage() {
             <div className="md:col-span-3 flex flex-col items-start md:items-end text-left md:text-right space-y-3">
               <div className="flex items-center gap-3">
                 <img
-                  src="/images/peso-eccess-chrome-emblem.png?v=ffeb0acf"
+                  src="/images/peso-eccess-chrome-emblem.png?v=ffeb0acf" srcSet="/images/peso-eccess-chrome-emblem-256.png 1x"
                   alt="PESO eCCESS Logo - PESO Dingalan GovTech"
                   className="w-12 h-12 object-contain"
                 />

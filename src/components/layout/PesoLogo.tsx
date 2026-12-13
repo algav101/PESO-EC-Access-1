@@ -17,6 +17,7 @@ export function PesoLogo({ className = "h-10 w-10", size = 44, src = "/images/pe
     >
       <img
         src={src}
+        srcSet={src.startsWith("/images/peso-eccess-chrome-emblem.png") ? "/images/peso-eccess-chrome-emblem-256.png 1x" : undefined}
         alt="PESO EC Access Official Emblem Logo"
         className="w-full h-full object-contain rounded-xl transition-transform duration-200 group-hover:scale-105"
       />

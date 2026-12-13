@@ -786,11 +786,54 @@ export function initializeUserOfflineCache(user?: CacheUser) {
   return task;
 }
 
+function toCachedBeneficiary(pb: any, programId: string): CachedBeneficiary {
+  const birthday = (pb.beneficiary?.birthday || "").slice(0, 10);
+  const parts = birthday.split("-");
+  const brgy = normalizeBarangayName(pb.beneficiary?.barangay);
+  const stub = Boolean(pb.stubDistributions?.some((s: any) => s.status === "DISTRIBUTED"));
+  const orientation = pb.orientationAttendance?.some((o: any) => o.status === "PRESENT") ? "PRESENT" : "ABSENT";
+  return {
+    id: pb.id, programId, beneficiaryId: pb.beneficiaryId,
+    designatedNumber: pb.designatedNumber, fullName: pb.beneficiary?.fullName || "",
+    birthday, birthdayPin: parts.length === 3 ? parts[1] + "-" + parts[2] + "-" + parts[0] : "",
+    barangay: brgy, sitio: normalizeSitioName(pb.beneficiary?.sitio, brgy), tableNumber: pb.tableNumber || "",
+    qrToken: (pb.qrCodes?.find((q: any) => q.status === "ACTIVE") || pb.qrCodes?.[0])?.publicToken || "",
+    status: pb.participationStatus || "ACTIVE", originalBeneficiary: pb.originalBeneficiary,
+    stubDistributed: stub, serverStubDistributed: stub,
+    orientationStatus: orientation, serverOrientationStatus: orientation,
+    payoutStatus: pb.payouts?.find((p: any) => p.status === "PAID")?.status || "PENDING",
+  };
+}
+
+async function replaceCachedRoster(rows: CachedBeneficiary[], existing: CachedBeneficiary[], queue: OfflineTransaction[]) {
+  for (const bene of rows) {
+    for (const tx of queue) {
+      if (tx.payload.programId !== bene.programId || tx.payload.programBeneficiaryId !== bene.id) continue;
+      if (tx.entityType === "STUB_DISTRIBUTION") bene.stubDistributed = true;
+      if (tx.entityType === "ORIENTATION") bene.orientationStatus = tx.payload.status || "PRESENT";
+      if (tx.entityType === "PAYOUT") bene.payoutStatus = tx.payload.status;
+    }
+  }
+  const keep = new Set(rows.map(row => row.id));
+  for (const tx of queue) keep.add(tx.payload.programBeneficiaryId);
+  await offlineDb.cachedBeneficiaries.bulkDelete(existing.filter(row => !keep.has(row.id)).map(row => row.id));
+  await offlineDb.cachedBeneficiaries.bulkPut(rows);
+}
+
+export async function cacheProgramRoster(programId: string, beneficiaries: any[]) {
+  const rows = beneficiaries.map(pb => toCachedBeneficiary(pb, programId));
+  await offlineDb.transaction("rw", offlineDb.cachedBeneficiaries, offlineDb.offlineQueue, async () => {
+    const existing = await offlineDb.cachedBeneficiaries.where("programId").equals(programId).toArray();
+    const queue = await offlineDb.offlineQueue.where("status").anyOf(UNSYNCED_QUEUE_STATUSES).toArray();
+    await replaceCachedRoster(rows, existing, queue);
+  });
+}
+
 async function downloadOfflineSnapshot(user?: CacheUser) {
   if (typeof window === "undefined") throw new Error("Offline cache requires a browser.");
   const auth = getClientAuthHeaders();
-  const get = async (url: string, optional = false) => {
-    const response = await fetch(url, { headers: auth, cache: "no-store", signal: AbortSignal.timeout(30000) });
+  const get = async (url: string, optional = false, cache: RequestCache = "no-store") => {
+    const response = await fetch(url, { headers: auth, cache, signal: AbortSignal.timeout(30000) });
     if (optional && response.status === 403) return null;
     if (!response.ok) throw new Error("Cache download failed (HTTP " + response.status + "). Existing device data was kept.");
     return response.json();
@@ -812,26 +855,12 @@ async function downloadOfflineSnapshot(user?: CacheUser) {
     for (const wp of wpData?.workPrograms || []) {
       for (const it of wp.items || []) activities.push({ ...it, programId: prog.id, barangay: wp.barangay });
     }
-    const query = user?.assignedBarangay ? "?barangay=" + encodeURIComponent(normalizeBarangayName(user.assignedBarangay)) : "";
-    const { beneficiaries } = await get("/api/v1/programs/" + prog.id + "/beneficiaries" + query);
+    const query = new URLSearchParams({ view: "offline" });
+    if (user?.assignedBarangay) query.set("barangay", normalizeBarangayName(user.assignedBarangay));
+    const { beneficiaries } = await get("/api/v1/programs/" + prog.id + "/beneficiaries?" + query, false, "no-cache");
     if (!Array.isArray(beneficiaries)) throw new Error("Invalid beneficiary response. Existing cache was kept.");
     for (const pb of beneficiaries) {
-      const birthday = (pb.beneficiary?.birthday || "").slice(0, 10);
-      const parts = birthday.split("-");
-      const brgy = normalizeBarangayName(pb.beneficiary?.barangay);
-      const stub = Boolean(pb.stubDistributions?.some((s: any) => s.status === "DISTRIBUTED"));
-      const orientation = pb.orientationAttendance?.some((o: any) => o.status === "PRESENT") ? "PRESENT" : "ABSENT";
-      beneRows.push({
-        id: pb.id, programId: prog.id, beneficiaryId: pb.beneficiaryId,
-        designatedNumber: pb.designatedNumber, fullName: pb.beneficiary?.fullName || "",
-        birthday, birthdayPin: parts.length === 3 ? parts[1] + "-" + parts[2] + "-" + parts[0] : "",
-        barangay: brgy, sitio: normalizeSitioName(pb.beneficiary?.sitio, brgy), tableNumber: pb.tableNumber || "",
-        qrToken: (pb.qrCodes?.find((q: any) => q.status === "ACTIVE") || pb.qrCodes?.[0])?.publicToken || "",
-        status: pb.participationStatus || "ACTIVE", originalBeneficiary: pb.originalBeneficiary,
-        stubDistributed: stub, serverStubDistributed: stub,
-        orientationStatus: orientation, serverOrientationStatus: orientation,
-        payoutStatus: pb.payouts?.find((p: any) => p.status === "PAID")?.status || "PENDING",
-      });
+      beneRows.push(toCachedBeneficiary(pb, prog.id));
       for (const rec of pb.attendanceRecords || []) attendance.push({
         programId: prog.id, workDayId: rec.workDayId, programBeneficiaryId: pb.id,
         designatedNumber: pb.designatedNumber, attendanceDate: rec.attendanceDate || "",
@@ -849,45 +878,41 @@ async function downloadOfflineSnapshot(user?: CacheUser) {
   ], async () => {
     const queue = await offlineDb.offlineQueue.where("status").anyOf(UNSYNCED_QUEUE_STATUSES).toArray();
     const existingBenes = await offlineDb.cachedBeneficiaries.toArray();
-    for (const bene of beneRows) {
-      for (const tx of queue) {
-        if (tx.payload.programId !== bene.programId || tx.payload.programBeneficiaryId !== bene.id) continue;
-        if (tx.entityType === "STUB_DISTRIBUTION") bene.stubDistributed = true;
-        if (tx.entityType === "ORIENTATION") bene.orientationStatus = tx.payload.status || "PRESENT";
-        if (tx.entityType === "PAYOUT") bene.payoutStatus = tx.payload.status;
-      }
-    }
-    const retained = existingBenes.filter(b => !beneRows.some(n => n.id === b.id)
-      && queue.some(q => q.payload.programId === b.programId && q.payload.programBeneficiaryId === b.id));
     await offlineDb.cachedPrograms.clear();
     await offlineDb.cachedWorkDays.clear();
     await offlineDb.cachedWorkProgramItems.clear();
-    await offlineDb.cachedBeneficiaries.clear();
     await offlineDb.cachedPrograms.bulkPut(programRows);
     await offlineDb.cachedWorkDays.bulkPut(days);
     await offlineDb.cachedWorkProgramItems.bulkPut(activities);
-    await offlineDb.cachedBeneficiaries.bulkPut([...beneRows, ...retained]);
+    await replaceCachedRoster(beneRows, existingBenes, queue);
     if (qrData) {
       await offlineDb.cachedQrSlots.clear();
       await offlineDb.cachedQrSlots.bulkPut(qrData.slots);
       await offlineDb.cachedQrSlots.put({ publicToken: "__SYNCED__", designatedNumber: "" });
     }
-    for (const rec of attendance) {
-      const local = await offlineDb.offlineAttendanceRecords.where("[programId+workDayId+programBeneficiaryId]")
-        .equals([rec.programId, rec.workDayId, rec.programBeneficiaryId]).first();
-      const pending = queue.some(q => q.entityType === "ATTENDANCE" && q.payload.programId === rec.programId
-        && q.payload.workDayId === rec.workDayId && q.payload.programBeneficiaryId === rec.programBeneficiaryId);
-      if (local?.id) {
-        const merged = { ...rec, isSynced: !pending };
-        if (pending || local.isSynced === false) {
-          for (const field of ["morningTimeIn", "morningTimeOut", "afternoonTimeIn", "afternoonTimeOut"] as const) {
-            if (local[field]) merged[field] = local[field];
-          }
-          merged.isSynced = false;
-        }
-        await offlineDb.offlineAttendanceRecords.update(local.id, merged);
-      } else await offlineDb.offlineAttendanceRecords.add({ ...rec, isSynced: !pending });
+    const attendanceKey = (row: Pick<OfflineAttendanceRecord, "programId" | "workDayId" | "programBeneficiaryId">) =>
+      JSON.stringify([row.programId, row.workDayId, row.programBeneficiaryId]);
+    const pendingAttendance = new Set(queue.filter(q => q.entityType === "ATTENDANCE").map(q => attendanceKey(q.payload)));
+    const programIds = [...new Set(attendance.map(row => row.programId))];
+    const localRows = await offlineDb.offlineAttendanceRecords.where("programId").anyOf(programIds).toArray();
+    const localByKey = new Map<string, OfflineAttendanceRecord>();
+    for (const row of localRows) {
+      const key = attendanceKey(row);
+      if (!localByKey.has(key)) localByKey.set(key, row);
     }
+    const mergedRows = attendance.map(rec => {
+      const key = attendanceKey(rec);
+      const local = localByKey.get(key);
+      const isSynced = !pendingAttendance.has(key) && local?.isSynced !== false;
+      const merged = { ...local, ...rec, isSynced };
+      if (local && !isSynced) {
+        for (const field of ["morningTimeIn", "morningTimeOut", "afternoonTimeIn", "afternoonTimeOut"] as const) {
+          if (local[field]) merged[field] = local[field];
+        }
+      }
+      return merged;
+    });
+    await offlineDb.offlineAttendanceRecords.bulkPut(mergedRows);
     // Restore queued timestamps even if an older app version previously overwrote the local mirror.
     for (const tx of queue.filter(q => q.entityType === "ATTENDANCE")) {
       const { programId, workDayId, programBeneficiaryId } = tx.payload;
@@ -905,6 +930,7 @@ async function downloadOfflineSnapshot(user?: CacheUser) {
   const scope = user?.assignedBarangay ? "Barangay " + normalizeBarangayName(user.assignedBarangay) : "Municipality-wide";
   localStorage.setItem("tupad_last_offline_sync", new Date().toISOString());
   localStorage.setItem("tupad_offline_scope", scope);
+  localStorage.setItem("tupad_offline_owner", JSON.stringify([user?.id, user?.role, user?.assignedBarangay]));
   window.dispatchEvent(new CustomEvent("tupad-cache-updated"));
   return { beneficiariesCount: beneRows.length, attendanceCount: attendance.length, scope };
 }

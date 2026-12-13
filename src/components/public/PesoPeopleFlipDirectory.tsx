@@ -91,7 +91,7 @@ function PersonFlipCard({ person }: { person: Person }) {
             aria-hidden={flipped}
           >
             <span role="img" aria-label={"Larawan ni " + person.name} className="absolute inset-0 block overflow-hidden">
-              <img src={PORTRAIT_SHEET} alt="" width={2560} height={1440} draggable={false}
+              <img loading="lazy" decoding="async" src={PORTRAIT_SHEET} alt="" width={2560} height={1440} draggable={false}
                 className="pointer-events-none absolute block max-w-none select-none"
                 style={{ width: 2560 / width * 100 + "%", height: 1440 / height * 100 + "%", left: -left / width * 100 + "%", top: -top / height * 100 + "%" }} />
             </span>

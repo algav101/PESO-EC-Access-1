@@ -10,6 +10,7 @@ const browser = await chromium.launch({ channel: "chrome", headless: true });
 const calls = [], errors = [];
 let authRole = "PESO_ADMIN";
 let authId = "test-admin";
+let offlineRosterRequests = 0;
 const days = ["2026-11-19", "2026-11-20"].map((workDate, i) => ({ id: `bulk-day-${i + 1}`, programId: "bulk-ui", dayNumber: i + 1, workDate, status: "SCHEDULED" }));
 const program = { id: "bulk-ui", programCode: "3RD BATCH TEST", programName: "Synthetic selected attendance", status: "ACTIVE", requiredWorkDays: 10, workDays: days };
 const otherProgram = { ...program, id: "bulk-ui-other", programCode: "OTHER BATCH TEST" };
@@ -21,6 +22,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await context.route("**/api/**", async (route) => {
     const req = route.request(), url = new URL(req.url());
+    if (url.searchParams.get("view") === "offline") offlineRosterRequests++;
     const reply = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (url.pathname === "/api/v1/auth/me") return reply({ authenticated: true, user: { id: authId, role: authRole, fullName: "Synthetic Admin" } });
     if (url.pathname === "/api/v1/programs") return reply({ programs: [program, otherProgram] });
@@ -43,6 +45,28 @@ try {
     return reply({ settings: [], workPrograms: [] });
   });
   await page.goto(`${base}/beneficiaries?programId=bulk-ui`, { waitUntil: "networkidle" });
+  for (let i = 8; i <= 57; i++) {
+    roster.push({ ...roster[0], id: "extra-" + i, designatedNumber: String(i),
+      beneficiary: { ...roster[0].beneficiary, id: "extra-person-" + i, fullName: "EXTRA MEMBER " + i } });
+  }
+  await page.reload({ waitUntil: "networkidle" });
+  const pages = page.getByRole("navigation", { name: "Masterlist pages" });
+  await pages.waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 50);
+  await pages.getByRole("button", { name: "Next" }).click();
+  assert.equal(await page.locator("tbody tr").count(), 7);
+  const search = page.getByPlaceholder("Search name, purok, #, table...");
+  await search.fill("EXTRA MEMBER 9");
+  await page.getByText("EXTRA MEMBER 9", { exact: true }).waitFor();
+  assert.equal(await page.locator("tbody tr").count(), 1);
+  await search.fill("");
+  await pages.getByRole("button", { name: "Next" }).waitFor();
+  await page.waitForFunction(() => Date.parse(localStorage.getItem("tupad_last_offline_sync")) >= performance.timeOrigin);
+  const initialRequests = offlineRosterRequests;
+  assert.ok(initialRequests > 0);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(500);
+  assert.equal(offlineRosterRequests, initialRequests, "Refocusing after a completed sync must reuse the fresh offline roster");
   const row = (number) => page.locator("tbody tr").filter({ hasText: `BULK UI PERSON ${number}` });
   for (const number of [1, 3, 5]) await row(number).locator('input[type="checkbox"]').check();
   await page.getByRole("button", { name: "Attendance (3)", exact: true }).last().click();

@@ -15,8 +15,8 @@ export const metadata: Metadata = {
   description: "Official PESO EC Access portal for LGU Dingalan and DOLE programs.",
   manifest: "/manifest.json",
   icons: {
-    icon: [{ url: "/images/peso-eccess-chrome-emblem.png?v=20261111", type: "image/png" }],
-    shortcut: "/images/peso-eccess-chrome-emblem.png?v=20261111",
+    icon: [{ url: "/images/peso-eccess-chrome-emblem-256.png", type: "image/png" }],
+    shortcut: "/images/peso-eccess-chrome-emblem-256.png",
   },
   appleWebApp: {
     capable: true,

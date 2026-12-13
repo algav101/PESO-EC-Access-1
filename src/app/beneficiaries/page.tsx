@@ -44,7 +44,7 @@ import { DeploymentGroupingMatrix } from "@/components/beneficiaries/DeploymentG
 import { BeneficiarySummaryDropdown } from "@/components/beneficiaries/BeneficiarySummaryDropdown";
 import { TableScrollWrapper } from "@/components/common/TableScrollWrapper";
 import { useAuth } from "@/context/AuthContext";
-import { offlineDb } from "@/lib/dexie";
+import { cacheProgramRoster, offlineDb } from "@/lib/dexie";
 import { isAdminUser, isFieldCoordinator, canRecordMasterlistAttendance, filterVisibleProgramsForUser } from "@/lib/permissions";
 import {
   normalizeBarangayName,
@@ -251,30 +251,8 @@ function BeneficiariesMasterlistContent() {
         const serverBenes = data.beneficiaries || [];
         setBeneficiaries(serverBenes);
 
-        // Update IndexedDB cache so stale data (e.g. 1179 records) is purged
         try {
-          await offlineDb.cachedBeneficiaries.where("programId").equals(programId).delete();
-          const toCache = serverBenes.map((pb: any) => {
-            const activeQr = pb.qrCodes?.find((q: any) => q.status === "ACTIVE") || pb.qrCodes?.[0];
-            return {
-              id: pb.id,
-              programId: programId,
-              beneficiaryId: pb.beneficiaryId,
-              designatedNumber: pb.designatedNumber,
-              fullName: pb.beneficiary?.fullName || "",
-              birthday: pb.beneficiary?.birthday || "",
-              birthdayPin: pb.beneficiary?.birthday || "",
-              barangay: pb.beneficiary?.barangay || "",
-              sitio: pb.beneficiary?.sitio || "",
-              tableNumber: pb.tableNumber || "",
-              qrToken: activeQr?.publicToken || "",
-              status: pb.participationStatus || "ACTIVE",
-              orientationStatus: pb.orientationAttendance && pb.orientationAttendance.length > 0 ? "PRESENT" : "ABSENT",
-            };
-          });
-          if (toCache.length > 0) {
-            await offlineDb.cachedBeneficiaries.bulkPut(toCache);
-          }
+          await cacheProgramRoster(programId, serverBenes);
         } catch (cacheErr) {
           console.warn("Offline cache update warning:", cacheErr);
         }
@@ -514,6 +492,14 @@ function BeneficiariesMasterlistContent() {
     });
   }, [filtered, sortBy, sortOrder]);
 
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
+  const pageCount = Math.max(1, Math.ceil(sortedBeneficiaries.length / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const start = (currentPage - 1) * pageSize;
+  const pageRows = sortedBeneficiaries.slice(start, start + pageSize);
+  useEffect(() => { setPage(1); }, [selectedProgram, searchQuery, selectedBarangays, selectedSitios, selectedStubStatus, sortBy, sortOrder]);
+
   const handleSort = (field: string) => {
     if (sortBy === field) {
       setSortOrder((prev) => (prev === "ASC" ? "DESC" : "ASC"));
@@ -526,8 +512,8 @@ function BeneficiariesMasterlistContent() {
   // Selection Calculations & Handlers
   const isAllFilteredSelected =
     filtered.length > 0 && filtered.every((pb) => selectedPbIds.includes(pb.id));
-  const isSomeFilteredSelected =
-    filtered.some((pb) => selectedPbIds.includes(pb.id)) && !isAllFilteredSelected;
+  const pageSelected = pageRows.length > 0 && pageRows.every(pb => selectedPbIds.includes(pb.id));
+  const pagePartlySelected = !pageSelected && pageRows.some(pb => selectedPbIds.includes(pb.id));
 
   const handleToggleSelectAllFiltered = () => {
     if (isAllFilteredSelected) {
@@ -914,7 +900,7 @@ function BeneficiariesMasterlistContent() {
         <div className="p-3 sm:p-4 bg-slate-50 border-b flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-              Showing {sortedBeneficiaries.length} of {beneficiaries.length} Beneficiaries
+              {sortedBeneficiaries.length} of {beneficiaries.length} Beneficiaries match
             </span>
 
             {/* Quick Multi-Select Helpers */}
@@ -924,7 +910,7 @@ function BeneficiariesMasterlistContent() {
                 onClick={handleToggleSelectAllFiltered}
                 className="px-2 py-0.5 rounded text-[11px] font-bold border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 transition"
               >
-                {isAllFilteredSelected ? "Deselect Visible" : `Select Visible (${sortedBeneficiaries.length})`}
+                {isAllFilteredSelected ? "Deselect all matches" : `Select all matches (${sortedBeneficiaries.length})`}
               </button>
 
               {previousAttendanceIds.length > 0 && (
@@ -1031,7 +1017,7 @@ function BeneficiariesMasterlistContent() {
                 </>
               ) : (
                 <div className="text-[11px] text-slate-500 italic">
-                  Select beneficiaries below or click &quot;Select Visible&quot; for bulk approvals
+                  Select beneficiaries below or select all matches for bulk approvals
                 </div>
               )}
             </div>
@@ -1064,6 +1050,14 @@ function BeneficiariesMasterlistContent() {
         ) : sortedBeneficiaries.length === 0 ? (
           <div className="p-12 text-center text-xs text-slate-400">No beneficiaries match criteria.</div>
         ) : (
+          <>
+          {pageCount > 1 && (
+            <nav aria-label="Masterlist pages" className="flex items-center justify-end gap-3 border-b p-2 text-xs">
+              <span aria-live="polite">{start + 1}–{start + pageRows.length} of {sortedBeneficiaries.length}</span>
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-50" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
+              <button type="button" className="rounded border px-3 py-1 disabled:opacity-50" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
+            </nav>
+          )}
           <TableScrollWrapper>
             <table className="w-full text-left text-xs min-w-[1050px]">
               <thead className="bg-slate-900 text-white font-extrabold uppercase text-[10px] tracking-wider border-b border-slate-800">
@@ -1073,12 +1067,15 @@ function BeneficiariesMasterlistContent() {
                     <input
                       type="checkbox"
                       className="w-4 h-4 rounded border-slate-400 text-slate-900 focus:ring-slate-900 cursor-pointer"
-                      checked={isAllFilteredSelected}
+                      checked={pageSelected}
                       ref={(el) => {
-                        if (el) el.indeterminate = isSomeFilteredSelected;
+                        if (el) el.indeterminate = pagePartlySelected;
                       }}
-                      onChange={handleToggleSelectAllFiltered}
-                      title={isAllFilteredSelected ? "Deselect all visible" : "Select all visible"}
+                      onChange={() => {
+                        const ids = new Set(pageRows.map(pb => pb.id));
+                        setSelectedPbIds(prev => pageSelected ? prev.filter(id => !ids.has(id)) : Array.from(new Set([...prev, ...ids])));
+                      }}
+                      aria-label="Select all on this page"
                     />
                   </th>
                   {renderSortHeader("# Desig", "designatedNumber")}
@@ -1094,7 +1091,7 @@ function BeneficiariesMasterlistContent() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 bg-white">
-                {sortedBeneficiaries.map((pb) => {
+                {pageRows.map((pb) => {
                   if (!pb) return null;
                   const isSelected = selectedPbIds.includes(pb.id);
                   const isOriented = Boolean(pb.orientationAttendance && pb.orientationAttendance.length > 0);
@@ -1250,6 +1247,7 @@ function BeneficiariesMasterlistContent() {
               </tbody>
             </table>
           </TableScrollWrapper>
+          </>
         )}
       </div>
 

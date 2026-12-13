@@ -49,6 +49,7 @@ try {
   await attributionLogo.evaluate((image) => image.decode());
   const republicLogo = page.locator('footer').getByAltText("Bagong Pilipinas Logo", { exact: true });
   assert.equal(await republicLogo.getAttribute("src"), "/images/bagong-pilipinas-transparent.png");
+  await republicLogo.scrollIntoViewIfNeeded();
   await republicLogo.evaluate((image) => image.decode());
   const transparency = await republicLogo.evaluate((image) => {
     const canvas = document.createElement('canvas');

@@ -97,7 +97,7 @@ export function FacebookUpdatesSection({ pageUrl, accountType = "PAGE" }: { page
             <div ref={container} className="mx-auto w-full max-w-[500px] overflow-hidden rounded-2xl border border-slate-200 bg-slate-50">
               {isProfile ? (
                 <div className="flex min-h-[420px] flex-col items-center justify-center px-6 py-10 text-center sm:min-h-[560px]">
-                  <div className="mb-6 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><img src="/images/peso-eccess-chrome-emblem.png" alt="PESO eCCESS" className="h-24 w-24 object-contain" /></div>
+                  <div className="mb-6 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm"><img src="/images/peso-eccess-chrome-emblem.png" srcSet="/images/peso-eccess-chrome-emblem-256.png 1x" alt="PESO eCCESS" className="h-24 w-24 object-contain" /></div>
                   <h4 className="text-2xl font-black tracking-tight text-slate-900">PESO Dingalan</h4>
                   <p className="mt-1 text-sm font-semibold text-blue-700">PESO Community Updates</p>
                   <p className="mt-5 max-w-xs text-sm leading-relaxed text-slate-600">Bisita sa Facebook para sa mga bagong anunsyo, larawan, at aktibidad ng komunidad.</p>

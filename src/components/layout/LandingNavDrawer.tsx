@@ -137,7 +137,7 @@ export function LandingNavDrawer() {
             {/* e PESO access logo mark */}
             <div className="flex items-center shrink-0 pl-1">
               <img
-                src="/images/peso-eccess-chrome-emblem.png?v=ffeb0acf"
+                src="/images/peso-eccess-chrome-emblem.png?v=ffeb0acf" srcSet="/images/peso-eccess-chrome-emblem-256.png 1x"
                 alt="e PESO access Logo"
                 className="h-8 sm:h-10 w-auto object-contain transition-transform hover:scale-105"
               />

@@ -47,7 +47,9 @@ try {
   const errors = []; page.on("pageerror", error => errors.push(error.message));
   await page.goto(base + "/#org-structure", { waitUntil: "networkidle" });
   const chart = page.locator("#org-structure");
+  await chart.locator("details > summary").click();
   const image = chart.getByAltText("PESO EC ACCESS - LGU Dingalan Official Organizational Structure Directory", { exact: true });
+  await image.scrollIntoViewIfNeeded();
   await image.evaluate(image => image.decode());
   assert.equal(await image.getAttribute("src"), "/images/peso-organizational-structure-clear-portraits.png");
   await chart.getByRole("button", { name: "Buong Screen (HD)" }).click();

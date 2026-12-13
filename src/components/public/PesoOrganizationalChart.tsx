@@ -133,7 +133,7 @@ export function PesoOrganizationalChart() {
             className="group relative mt-4 w-full max-w-6xl rounded-2xl overflow-hidden border border-slate-800/80 shadow-2xl bg-[#061224] transition-all hover:shadow-blue-950/25 cursor-zoom-in"
           >
             <img
-              src={CHART_IMAGE}
+              loading="lazy" decoding="async" src={CHART_IMAGE}
               alt="PESO EC ACCESS - LGU Dingalan Official Organizational Structure Directory"
               width={2560}
               height={1440}

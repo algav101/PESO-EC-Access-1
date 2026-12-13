@@ -5,7 +5,9 @@ import prisma from "@/lib/prisma";
 
 export async function GET() {
   try {
+    const startedAt = performance.now();
     const userCount = await prisma.user.count();
+    const dbRequestMs = (performance.now() - startedAt).toFixed(1);
     return NextResponse.json(
       {
         status: "ok",
@@ -18,6 +20,7 @@ export async function GET() {
       {
         headers: {
           "Cache-Control": "no-store, max-age=0",
+          "Server-Timing": `db;dur=${dbRequestMs}`,
           "Access-Control-Allow-Origin": "*",
         },
       }

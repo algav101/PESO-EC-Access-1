@@ -24,6 +24,8 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const busy = useRef(false);
   const authBlocked = useRef(false);
+  const recentSnapshot = useRef<{ scope: string; time: number } | null>(null);
+  const scope = user ? JSON.stringify([user.id, user.role, user.assignedBarangay]) : "";
   const refreshPending = useCallback(async () => {
     try { setPendingCount(await getPendingQueueCount()); }
     catch { setSyncNotice("Cannot read this device's offline queue. Do not clear browser data."); }
@@ -33,8 +35,12 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   const executeAutoSync = useCallback(async (manual = false) => {
     if (!user || busy.current || !navigator.onLine || (authBlocked.current && !manual)) return;
     busy.current = true;
-    setIsSyncing(true);
     try {
+      const fresh = recentSnapshot.current?.scope === scope
+        && Date.now() - recentSnapshot.current.time < 5 * 60_000
+        && localStorage.getItem("tupad_offline_owner") === scope;
+      if (!manual && fresh && await getPendingQueueCount() === 0) return;
+      setIsSyncing(true);
       const result = await pushSyncQueue();
       authBlocked.current = result.authRequired;
       await refreshPending();
@@ -45,14 +51,17 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
         markSuccess();
         if (uploaded || manual) setSyncNotice(uploaded + " record(s) acknowledged by the server. Queue is clear.");
       }
-      if (!result.remaining) {
-        try { await initializeUserOfflineCache(user); }
+      if (!result.remaining && (manual || uploaded > 0 || !fresh)) {
+        try {
+          await initializeUserOfflineCache(user);
+          recentSnapshot.current = { scope, time: Date.now() };
+        }
         catch { setSyncNotice("Uploads checked, but the latest server cache could not be downloaded. Existing cache was kept."); }
       }
       return result;
     } catch (error: any) { setSyncNotice(error.message || "Sync interrupted. Records remain on this device; please retry."); }
     finally { busy.current = false; setIsSyncing(false); await refreshPending(); }
-  }, [user, refreshPending]);
+  }, [user, scope, refreshPending]);
 
   const masterSyncNow = async () => {
     if (!user || busy.current) return;
@@ -61,6 +70,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     try {
       const result = await forceMasterSyncWithServer(user);
       if (result.success) {
+        recentSnapshot.current = { scope, time: Date.now() };
         markSuccess();
         setSyncNotice("Master Sync complete: " + result.beneficiariesCount + " beneficiaries and " + result.attendanceCount + " attendance records downloaded (" + result.scope + ").");
       } else setSyncNotice(result.error);
@@ -74,6 +84,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     setIsSyncing(true);
     try {
       await initializeUserOfflineCache(user);
+      recentSnapshot.current = { scope, time: Date.now() };
       setSyncNotice("Server cache downloaded. Unsynced scans are retained separately until acknowledged.");
     } catch (error: any) { setSyncNotice(error.message || "Cache download failed. Existing cache was kept."); }
     finally { busy.current = false; setIsSyncing(false); await refreshPending(); }
@@ -81,7 +92,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     authBlocked.current = false;
-    if (!user) return;
+    if (!user) { recentSnapshot.current = null; return; }
     const timer = setTimeout(() => {
       void recoverInterruptedSync().then(() => executeAutoSync()).catch(() => refreshPending());
     }, 1500);

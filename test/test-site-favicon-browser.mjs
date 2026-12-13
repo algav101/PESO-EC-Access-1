@@ -8,8 +8,8 @@ let chromium;
 try { ({ chromium } = require("playwright")); }
 catch { ({ chromium } = require("../node_modules/.cache/ocr-browser-tools/node_modules/playwright")); }
 const base = process.env.OCR_TEST_URL || "http://127.0.0.1:3000";
-const iconPath = "/images/peso-eccess-chrome-emblem.png?v=20261111";
-const expected = fs.readFileSync("public/images/peso-eccess-chrome-emblem.png");
+const iconPath = "/images/peso-eccess-chrome-emblem-256.png";
+const expected = fs.readFileSync("public/images/peso-eccess-chrome-emblem-256.png");
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({ serviceWorkers: "block" });
 await context.addCookies([{ name: "peso_landing_visited", value: "1", url: base }]);

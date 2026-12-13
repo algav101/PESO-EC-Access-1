@@ -418,7 +418,7 @@ export default function LoginPage() {
           <div className="text-center space-y-3 pb-6 border-b border-slate-100">
             <div role="group" aria-label="Login partner logos" className="flex items-center justify-center gap-4 pb-2 sm:gap-6">
               <img
-                src="/images/peso-eccess-chrome-emblem.png?v=ffeb0acf"
+                src="/images/peso-eccess-chrome-emblem.png?v=ffeb0acf" srcSet="/images/peso-eccess-chrome-emblem-256.png 1x"
                 alt="PESO eCCESS Logo"
                 className="h-16 w-16 shrink-0 object-contain sm:h-20 sm:w-20"
               />

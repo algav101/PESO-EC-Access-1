@@ -127,11 +127,12 @@ try {
       if (url === "/api/v1/programs") return reply({ programs: [{ id: "synthetic-program", programCode: "SYNTHETIC", workDays: [] }] });
       if (url === "/api/v1/qr/slots") return reply({ slots: [] });
       if (url.endsWith("/work-program")) return reply({ workPrograms: [] });
-      if (url.endsWith("/beneficiaries")) return reply({ beneficiaries: [serverBene] });
+      if (url.endsWith("/beneficiaries?view=offline")) return reply({ beneficiaries: [serverBene] });
       throw Error("Unexpected URL " + url);
     };
     window.fetch = snapshotFetch;
     await q.initializeUserOfflineCache({ id: "synthetic-user" });
+    await q.cacheProgramRoster("synthetic-program", [serverBene]);
     const cached = await db.cachedBeneficiaries.get("synthetic-pb");
     check(cached.stubDistributed && cached.orientationStatus === "PRESENT" && cached.payoutStatus === "PAID", "Pending scan overlay lost");
     const attendance = await db.offlineAttendanceRecords.get(attendanceId);
@@ -142,7 +143,7 @@ try {
     const orientation = await window.monitor.getCachedMonitoring("synthetic-program", "orientation");
     check(orientation.summary.totalOrientationScanned === 0 && orientation.beneficiaries[0].pendingOrientationSync, "Queued orientation must not count as confirmed");
     const before = JSON.stringify(await db.cachedBeneficiaries.toArray());
-    window.fetch = async url => url.endsWith("/beneficiaries") ? reply({ error: "Synthetic outage" }, 500) : snapshotFetch(url);
+    window.fetch = async url => url.endsWith("/beneficiaries?view=offline") ? reply({ error: "Synthetic outage" }, 500) : snapshotFetch(url);
     let threw = false;
     try { await q.initializeUserOfflineCache({ id: "synthetic-user" }); } catch { threw = true; }
     check(threw && JSON.stringify(await db.cachedBeneficiaries.toArray()) === before, "Failed download changed cache");

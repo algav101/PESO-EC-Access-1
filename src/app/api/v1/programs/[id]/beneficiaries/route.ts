@@ -1,6 +1,7 @@
 export const dynamic = "force-dynamic";
 
 import { NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import prisma from "@/lib/prisma";
 import { getCurrentUser, isAdminUser, hasPermission } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
@@ -46,6 +47,38 @@ export async function GET(request: Request, { params }: { params: { id: string }
         { beneficiary: { fullName: { contains: query } } },
         { tableNumber: { contains: query } },
       ];
+    }
+
+    if (searchParams.get("view") === "offline") {
+      const beneficiaries = await prisma.programBeneficiary.findMany({
+        where: whereClause,
+        orderBy: { id: "asc" },
+        select: {
+          id: true, beneficiaryId: true, designatedNumber: true, tableNumber: true,
+          participationStatus: true, originalBeneficiary: true,
+          beneficiary: { select: { fullName: true, barangay: true, sitio: true, birthday: true } },
+          qrCodes: { where: { status: "ACTIVE" }, orderBy: { id: "asc" }, take: 1, select: { publicToken: true, status: true } },
+          stubDistributions: { where: { status: "DISTRIBUTED" }, take: 1, select: { status: true } },
+          orientationAttendance: { where: { status: "PRESENT" }, select: { status: true } },
+          payouts: { where: { status: "PAID" }, select: { status: true } },
+          attendanceRecords: {
+            orderBy: { workDayId: "asc" },
+            select: {
+              workDayId: true, attendanceDate: true, morningTimeIn: true, morningTimeOut: true,
+              afternoonTimeIn: true, afternoonTimeOut: true, status: true,
+              scannedById: true, scannedBy: { select: { fullName: true } },
+            },
+          },
+        },
+      });
+      const body = JSON.stringify({ beneficiaries });
+      const etag = '"' + createHash("sha256").update(body).digest("hex") + '"';
+      const headers = { ETag: etag, "Cache-Control": "private, no-cache", Vary: "Cookie, Authorization" };
+      const validators = request.headers.get("if-none-match")?.split(",") ?? [];
+      if (validators.some(value => value.trim().replace(/^W\//, "") === etag)) {
+        return new Response(null, { status: 304, headers });
+      }
+      return new Response(body, { headers: { ...headers, "Content-Type": "application/json" } });
     }
 
     const beneficiaries = await prisma.programBeneficiary.findMany({
