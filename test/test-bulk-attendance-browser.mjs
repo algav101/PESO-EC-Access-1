@@ -78,7 +78,7 @@ try {
   await page.getByRole("button", { name: "Attendance (3)", exact: true }).last().click();
   modal = page.getByRole("dialog", { name: "Attendance for Selected Beneficiaries" });
   await modal.getByLabel("Attendance Day").selectOption(days[1].id);
-  for (const [slot, label] of [["MORNING_IN", "6:30–7:00 AM"], ["MORNING_OUT", "10:30–11:00 AM"], ["AFTERNOON_IN", "12:30–1:00 PM"], ["AFTERNOON_OUT", "4:30–5:00 PM"]]) {
+  for (const [slot, label] of [["MORNING_IN", "6:30–7:00 AM"], ["MORNING_OUT", "10:30–11:00 AM"], ["AFTERNOON_IN", "12:30–1:00 PM"], ["AFTERNOON_OUT", "4:30–5:00 PM"], ["WHOLE_DAY", "7:00 AM–5:00 PM"]]) {
     await modal.getByLabel("Attendance Shift").selectOption(slot);
     assert.match(await modal.getByTestId("masterlist-attendance-time").innerText(), new RegExp(`2026-11-20.*${label}`));
   }

@@ -3,11 +3,13 @@
 import { useEffect, useState } from "react";
 import { CalendarCheck, Loader2, RotateCcw, X } from "lucide-react";
 import { getPhilippineTime, ATTENDANCE_SLOT_LABELS } from "@/lib/utils";
-import { MASTERLIST_ATTENDANCE_RANGES } from "@/lib/masterlist-attendance-time";
+import { MASTERLIST_ATTENDANCE_RANGES, WHOLE_DAY_RANGE_LABEL, WHOLE_DAY_RANGES } from "@/lib/masterlist-attendance-time";
 
 type Day = { id: string; dayNumber: number; workDate: string; status: string };
 type Result = { updatedCount: number; skippedCount: number; slotLabel: string; timeRangeLabel: string; workDay: Day;
-  results: { programBeneficiaryId: string; designatedNumber: string; fullName: string; status: string; reason: string; attendanceTime: string | null }[] };
+  results: { programBeneficiaryId: string; designatedNumber: string; fullName: string; status: string; reason: string; attendanceTime: string | null; attendanceTimes?: Partial<Record<keyof typeof ATTENDANCE_SLOT_LABELS, string>> }[] };
+
+const formatTime = (time: string) => new Date(time).toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit", second: "2-digit" });
 
 export function BulkAttendanceModal({ programId, programName, selectedIds, onClose, onRecorded, onRestoreSelection }: {
   programId: string; programName: string; selectedIds: string[];
@@ -42,7 +44,8 @@ export function BulkAttendanceModal({ programId, programName, selectedIds, onClo
     return () => { cancelled = true; };
   }, [programId]);
   const day = days.find((day) => day.id === workDayId);
-  const timeRange = MASTERLIST_ATTENDANCE_RANGES[shiftMode as keyof typeof MASTERLIST_ATTENDANCE_RANGES];
+  const wholeDay = shiftMode === "WHOLE_DAY";
+  const timeRangeLabel = wholeDay ? WHOLE_DAY_RANGE_LABEL : MASTERLIST_ATTENDANCE_RANGES[shiftMode as keyof typeof MASTERLIST_ATTENDANCE_RANGES].label;
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!day || saving || result) return;
@@ -79,7 +82,11 @@ export function BulkAttendanceModal({ programId, programName, selectedIds, onClo
             <ul className="max-h-64 overflow-y-auto divide-y border rounded-lg text-xs">
               {result.results.map((row) => <li key={row.programBeneficiaryId} className="p-2.5 space-y-1">
                 <p className="font-semibold">#{row.designatedNumber} — {row.fullName}</p>
-                <p className={row.status === "RECORDED" ? "text-emerald-700" : "text-amber-800"}>{row.status === "RECORDED" ? `Attendance recorded · ${row.attendanceTime ? new Date(row.attendanceTime).toLocaleTimeString("en-US", { timeZone: "Asia/Manila", hour: "numeric", minute: "2-digit", second: "2-digit" }) : ""} (Philippine time)` : row.reason}</p>
+                {row.status !== "RECORDED" ? <p className="text-amber-800">{row.reason}</p> : wholeDay ? (
+                  <ul className="text-emerald-700">
+                    {Object.entries(row.attendanceTimes || {}).map(([slot, time]) => <li key={slot}>{ATTENDANCE_SLOT_LABELS[slot as keyof typeof ATTENDANCE_SLOT_LABELS]} · {formatTime(time)}</li>)}
+                  </ul>
+                ) : <p className="text-emerald-700">Attendance recorded · {row.attendanceTime && formatTime(row.attendanceTime)} (Philippine time)</p>}
               </li>)}
             </ul>
             <div className="flex flex-wrap gap-2">
@@ -98,13 +105,17 @@ export function BulkAttendanceModal({ programId, programName, selectedIds, onClo
             <label className="block text-xs font-bold text-slate-700">Attendance Shift
               <select value={shiftMode} onChange={(event) => setShiftMode(event.target.value)} disabled={saving} className="w-full mt-1 px-3 py-2.5 border border-slate-300 rounded-lg bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-gov-blue disabled:opacity-50">
                 {Object.entries(ATTENDANCE_SLOT_LABELS).map(([slot, label]) => <option key={slot} value={slot}>{label} — {MASTERLIST_ATTENDANCE_RANGES[slot as keyof typeof MASTERLIST_ATTENDANCE_RANGES].label}</option>)}
+                <option value="WHOLE_DAY">Whole Day — {WHOLE_DAY_RANGE_LABEL}</option>
               </select>
             </label>
             <label className="block text-xs font-bold text-slate-700">Remarks (Optional)
               <input value={remarks} onChange={(event) => setRemarks(event.target.value)} maxLength={1000} disabled={saving} className="w-full mt-1 px-3 py-2.5 border border-slate-300 rounded-lg bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-gov-blue disabled:opacity-50" />
             </label>
-            <p data-testid="masterlist-attendance-time" className="p-3 rounded-lg bg-blue-50 border border-blue-100 text-xs text-gov-blue font-semibold">Random time range: {day?.workDate || "—"} · {timeRange.label} (Philippine time)</p>
-            <p className="text-xs text-slate-500">Bawat beneficiary ay bibigyan ng random na oras sa range ng napiling shift at attendance date, kahit anong oras mo ito i-save. Makikita ang na-record na oras pagkatapos i-save. Ang may attendance na o kulang sa orientation ay isi-skip.</p>
+            <div data-testid="masterlist-attendance-time" className="p-3 rounded-lg bg-blue-50 border border-blue-100 text-xs text-gov-blue font-semibold">
+              Random time range: {day?.workDate || "—"} · {timeRangeLabel} (Philippine time)
+              {wholeDay && <ul className="mt-2 space-y-1">{Object.entries(WHOLE_DAY_RANGES).map(([slot, range]) => <li key={slot}>{ATTENDANCE_SLOT_LABELS[slot as keyof typeof ATTENDANCE_SLOT_LABELS]} · {range.label}</li>)}</ul>}
+            </div>
+            <p className="text-xs text-slate-500">{wholeDay ? "Bawat beneficiary ay bibigyan ng apat na random na oras para sa napiling araw. Lalaktawan ang may attendance na sa araw na ito o kulang sa orientation." : "Bawat beneficiary ay bibigyan ng random na oras sa range ng napiling shift at attendance date, kahit anong oras mo ito i-save. Makikita ang na-record na oras pagkatapos i-save. Ang may attendance na o kulang sa orientation ay isi-skip."}</p>
             <div className="flex gap-2 justify-end border-t pt-3">
               <button type="button" onClick={onClose} disabled={saving} className="px-4 py-2 text-xs font-bold rounded-lg border">Cancel</button>
               <button type="submit" disabled={saving || !day} className="px-4 py-2 text-xs font-bold rounded-lg bg-gov-blue text-white disabled:opacity-50 flex items-center gap-2">

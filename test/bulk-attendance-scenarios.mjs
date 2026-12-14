@@ -85,6 +85,30 @@ export async function testBulkAttendance({ db, load, admin, request, route }) {
   assert.equal((await (await call(body(["bulk-pb-0"], { workDayId: nextDay.id, targetDate: nextDay.workDate, shiftMode: "MORNING_IN" }))).json()).updatedCount, 1);
   const selectedDate = await db.attendanceRecord.findFirst({ where: { programBeneficiaryId: "bulk-pb-0", workDayId: nextDay.id } });
   assertTimeInRange(selectedDate.morningTimeIn, "2026-11-30T22:30:00Z", "2026-11-30T23:00:00Z");
+  const wholeDayBody = body(["bulk-pb-0", "bulk-pb-1", "bulk-pb-2", "bulk-pb-3", "bulk-pb-4"], {
+    workDayId: nextDay.id, targetDate: nextDay.workDate, shiftMode: "WHOLE_DAY",
+  });
+  const fullDay = await (await call(wholeDayBody)).json();
+  assert.equal(fullDay.updatedCount, 2);
+  assert.equal(fullDay.skippedCount, 3);
+  assert.equal(fullDay.slotLabel, "Whole Day");
+  const timesByPerson = [];
+  for (const id of ["bulk-pb-1", "bulk-pb-3"]) {
+    const row = fullDay.results.find((row) => row.programBeneficiaryId === id);
+    const record = await db.attendanceRecord.findFirstOrThrow({ where: { workDayId: nextDay.id, programBeneficiaryId: id } });
+    for (const [slot, field, start, end] of [
+      ["MORNING_IN", "morningTimeIn", "07:00", "07:30"], ["MORNING_OUT", "morningTimeOut", "10:30", "11:00"],
+      ["AFTERNOON_IN", "afternoonTimeIn", "12:30", "13:00"], ["AFTERNOON_OUT", "afternoonTimeOut", "16:30", "17:00"],
+    ]) {
+      assert.equal(row.attendanceTimes[slot], record[field].toISOString());
+      assertTimeInRange(record[field], nextDay.workDate + "T" + start + ":00+08:00", nextDay.workDate + "T" + end + ":00+08:00");
+    }
+    assert.equal(await db.auditLog.count({ where: { entityId: record.id, action: "ATTENDANCE_RECORDED_FROM_MASTERLIST" } }), 4);
+    timesByPerson.push(row.attendanceTimes);
+  }
+  assert.notDeepEqual(...timesByPerson);
+  assert.equal((await (await call(wholeDayBody)).json()).updatedCount, 0);
+  assert.deepEqual(await db.attendanceRecord.findUnique({ where: { id: selectedDate.id } }), selectedDate, "Whole Day must preserve partial attendance");
   const audit = await db.auditLog.findFirst({ where: { action: "ATTENDANCE_RECORDED_FROM_MASTERLIST", entityId: saved.id }, orderBy: { createdAt: "asc" } });
   const metadata = JSON.parse(audit.metadata);
   assert.equal(metadata.attendanceTime, saved.morningTimeIn.toISOString()); assert.equal(metadata.recordedAt, saved.createdAt.toISOString());
