@@ -84,6 +84,8 @@ export default function PhotosPage() {
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   const [purgeType, setPurgeType] = useState<"SELECTED" | "ALL_APPROVED">("SELECTED");
   const [purging, setPurging] = useState(false);
+  const [deletingPhotoId, setDeletingPhotoId] = useState<string | null>(null);
+  const deletedPhotoIds = useRef(new Set<string>());
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<{ current: number; total: number; percent: number }>({
     current: 0,
@@ -376,7 +378,7 @@ export default function PhotosPage() {
     }
 
     if (photoScope.current !== cacheKey || request !== photoRequest.current) return;
-    const merged = [...offlineQueuedPhotos, ...serverPhotos];
+    const merged = [...offlineQueuedPhotos, ...serverPhotos.filter(p => !deletedPhotoIds.current.has(p.id))];
     photosMemoryCache.set(cacheKey, merged);
     setPhotos(merged);
     setPhotosLoading(false);
@@ -905,6 +907,31 @@ export default function PhotosPage() {
       showToast(err.message || "Failed to update batch phase", "error");
     } finally {
       setBatchUpdatingPhase(false);
+    }
+  };
+
+  const handleDeletePhoto = async (photo: { id: string; specificActivity?: string; barangay: string }) => {
+    if (!isAdminUser(user) || deletingPhotoId) return;
+    if (!window.confirm(`Permanently delete this photo from Barangay ${photo.barangay}${photo.specificActivity ? " (" + photo.specificActivity + ")" : ""}?`)) return;
+    setDeletingPhotoId(photo.id);
+    try {
+      const res = await fetch(`/api/v1/photos?id=${encodeURIComponent(photo.id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Could not delete the photo.");
+      }
+      deletedPhotoIds.current.add(photo.id);
+      photosMemoryCache.forEach((cached, key) => {
+        photosMemoryCache.set(key, cached.filter(p => p.id !== photo.id));
+      });
+      setPhotos(current => current.filter(p => p.id !== photo.id));
+      setSelectedPhotoIds(current => current.filter(id => id !== photo.id));
+      setViewingPhoto((current: { id: string } | null) => current?.id === photo.id ? null : current);
+      showToast("Photo deleted.");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Could not delete the photo.", "error");
+    } finally {
+      setDeletingPhotoId(null);
     }
   };
 
@@ -1825,7 +1852,7 @@ export default function PhotosPage() {
                     </div>
 
                     {/* Action Row: Quick Download & Status Approvals */}
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 gap-2">
+                    <div className="flex flex-wrap items-center justify-between pt-2 border-t border-slate-100 gap-2">
                       <button
                         type="button"
                         onClick={(e) => handleSingleDownload(photo, e)}
@@ -1835,6 +1862,18 @@ export default function PhotosPage() {
                         <Download className="w-3.5 h-3.5 text-slate-600" />
                         <span>Download</span>
                       </button>
+
+                      {isAdmin && !photo.isOfflineQueue && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePhoto(photo)}
+                          disabled={!isOnline || deletingPhotoId !== null}
+                          className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] rounded-lg flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {deletingPhotoId === photo.id ? "Deleting…" : "Delete Photo"}
+                        </button>
+                      )}
 
                       {/* Approval Buttons for PESO ADMIN & DOLE COORDINATOR */}
                       {can("photo.approve") && photo.status === "FOR_REVIEW" && (

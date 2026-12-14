@@ -17,12 +17,20 @@ const photos = [photo("a-photo", "a", "Aplaya", 1, "[BEFORE] Alpha garden"), pho
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
 const errors = [], requests = [];
+let deleteAttempts = 0;
 await context.addCookies([{ name: "tupad_auth_token", value: "synthetic-only", url: base }, { name: "peso_landing_visited", value: "1", url: base }]);
 await context.route(/^https?:\/\/(?!127\.0\.0\.1(?=[:/])|localhost(?=[:/]))/, route => route.abort());
 await context.route("**/api/**", async route => {
   const request = route.request(), url = new URL(request.url());
   requests.push({ path: url.pathname, query: url.search, method: request.method() });
   if (url.pathname === "/api/v1/sync/push") return route.fulfill({ status: 401, json: { error: "Synthetic session: preserve local queue" } });
+  if (request.method() === "DELETE" && url.pathname === "/api/v1/photos") {
+    assert.deepEqual([...url.searchParams], [["id", "b-photo"]]);
+    deleteAttempts++;
+    if (deleteAttempts === 1) return route.fulfill({ status: 503, json: { error: "Could not delete the photo." } });
+    photos.splice(photos.findIndex(p => p.id === "b-photo"), 1);
+    return route.fulfill({ json: { success: true, count: 1 } });
+  }
   assert.equal(request.method(), "GET", "Gallery browsing must not write to the server");
   let data = {};
   if (url.pathname === "/api/v1/auth/me") data = { authenticated: true, user: { id: "synthetic-user", role: testRole, fullName: "Synthetic User", username: "synthetic" } };
@@ -89,6 +97,25 @@ try {
   await page.getByText("[BEFORE] Alpha garden", { exact: true }).waitFor({ state: "hidden" });
   assert.ok(await page.getByRole("button", { name: "Upload from Computer / Files" }).isEnabled());
   assert.ok(requests.some(r => r.path === "/api/v1/photos" && r.query.includes("programId=ALL") && r.query.includes("barangay=Aplaya")));
+  const deleteButton = page.getByRole("button", { name: "Delete Photo", exact: true });
+  if (["PESO_ADMIN", "DOMAIN_MASTER"].includes(testRole)) {
+    assert.equal(await deleteButton.count(), 1, "Only the uploaded photo has a delete action");
+    page.once("dialog", dialog => dialog.dismiss());
+    await deleteButton.click();
+    assert.equal(deleteAttempts, 0);
+    page.once("dialog", dialog => dialog.accept());
+    await deleteButton.click();
+    await page.getByText("Could not delete the photo.", { exact: true }).waitFor();
+    await page.getByText("[DURING] Beta canal", { exact: true }).waitFor();
+    page.once("dialog", dialog => dialog.accept());
+    await deleteButton.click();
+    await page.getByText("Photo deleted.", { exact: true }).waitFor();
+    await page.getByText("[DURING] Beta canal", { exact: true }).waitFor({ state: "hidden" });
+    await page.getByText("[DURING] local-b", { exact: true }).waitFor();
+    assert.equal(deleteAttempts, 2);
+  } else {
+    assert.equal(await deleteButton.count(), 0);
+  }
   assert.deepEqual(errors, []);
   console.log("PASS: All Programs combines online/offline photos per barangay; day, phase, activity, and individual-program filters work; uploads require a specific program.");
 } finally { await context.close(); await browser.close(); }
