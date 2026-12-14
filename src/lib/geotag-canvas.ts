@@ -2,7 +2,8 @@
 
 import { formatDate, normalizeBarangayName } from "@/lib/utils";
 
-export type PhotoStage = "BEFORE" | "DURING" | "AFTER";
+import type { PhotoStage } from "./photo-stage";
+export { detectPhotoStage, type PhotoStage } from "./photo-stage";
 
 export interface GeotagStampOptions {
   stage: PhotoStage;
@@ -47,13 +48,6 @@ export function stripStagePrefix(text?: string | null): string {
   return (text || "")
     .replace(/^\s*(?:\[(?:BEFORE|DURING|AFTER)\]\s*[:\-–]?|(?:BEFORE|DURING|AFTER)\s*[:\-–])\s*/i, "")
     .trim();
-}
-
-export function detectPhotoStage(specificActivity?: string | null): PhotoStage {
-  const act = (specificActivity || "").toUpperCase();
-  if (/^\s*(?:\[BEFORE\]|BEFORE\s*[:\-–])/i.test(act) || act.includes("[BEFORE]")) return "BEFORE";
-  if (/^\s*(?:\[AFTER\]|AFTER\s*[:\-–])/i.test(act) || act.includes("[AFTER]")) return "AFTER";
-  return "DURING";
 }
 
 /**

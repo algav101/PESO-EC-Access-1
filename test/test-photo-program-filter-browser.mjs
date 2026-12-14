@@ -18,12 +18,21 @@ const browser = await chromium.launch({ channel: "chrome", headless: true });
 const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 1000 } });
 const errors = [], requests = [];
 let deleteAttempts = 0;
+let moveAttempts = 0;
 await context.addCookies([{ name: "tupad_auth_token", value: "synthetic-only", url: base }, { name: "peso_landing_visited", value: "1", url: base }]);
 await context.route(/^https?:\/\/(?!127\.0\.0\.1(?=[:/])|localhost(?=[:/]))/, route => route.abort());
 await context.route("**/api/**", async route => {
   const request = route.request(), url = new URL(request.url());
   requests.push({ path: url.pathname, query: url.search, method: request.method() });
   if (url.pathname === "/api/v1/sync/push") return route.fulfill({ status: 401, json: { error: "Synthetic session: preserve local queue" } });
+  if (request.method() === "POST" && url.pathname === "/api/v1/photos/move") {
+    const { ids, programId } = request.postDataJSON();
+    assert.deepEqual([...ids].sort(), ["a-photo", "second-photo"]);
+    assert.equal(programId, "b");
+    if (++moveAttempts === 1) return route.fulfill({ status: 409, json: { error: "Selection changed. Try again." } });
+    for (const p of photos.filter(p => ids.includes(p.id))) Object.assign(p, { programId, program: programs[1] });
+    return route.fulfill({ json: { count: ids.length } });
+  }
   if (request.method() === "DELETE" && url.pathname === "/api/v1/photos") {
     assert.deepEqual([...url.searchParams], [["id", "b-photo"]]);
     deleteAttempts++;
@@ -115,6 +124,31 @@ try {
     assert.equal(deleteAttempts, 2);
   } else {
     assert.equal(await deleteButton.count(), 0);
+  }
+  if (["DOMAIN_MASTER", "PESO_ADMIN", "PESO_STAFF", "DOLE_COORDINATOR"].includes(testRole)) {
+    photos.push(photo("second-photo", "a", "Aplaya", 1, "[BEFORE] Second photo"));
+    await program.selectOption("a");
+    await phase.selectOption("BEFORE");
+    await page.getByText("[BEFORE] Second photo", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Select All (2)", exact: true }).click();
+    await page.getByRole("button", { name: "Move to Work Program" }).click();
+    const dialog = page.getByRole("dialog", { name: "Move 2 selected photos" });
+    assert.ok(await dialog.getByRole("button", { name: "Move photos" }).isDisabled());
+    await dialog.getByLabel("Destination work program").selectOption("b");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(moveAttempts, 0);
+    await page.getByRole("button", { name: "Move to Work Program" }).click();
+    await dialog.getByLabel("Destination work program").selectOption("b");
+    await dialog.getByRole("button", { name: "Move photos" }).click();
+    await dialog.getByRole("alert").waitFor();
+    await dialog.getByRole("button", { name: "Move photos" }).click();
+    await page.getByText("Moved 2 photos to Batch B.", { exact: true }).waitFor();
+    await page.getByText("[BEFORE] Second photo", { exact: true }).waitFor({ state: "hidden" });
+    await program.selectOption("b");
+    await page.getByText("[BEFORE] Alpha garden", { exact: true }).waitFor();
+    await page.getByText("[BEFORE] Second photo", { exact: true }).waitFor();
+    assert.equal(moveAttempts, 2);
+    console.log("PASS: batch move selection, cancel, error retry, source refresh and destination visibility.");
   }
   assert.deepEqual(errors, []);
   console.log("PASS: All Programs combines online/offline photos per barangay; day, phase, activity, and individual-program filters work; uploads require a specific program.");

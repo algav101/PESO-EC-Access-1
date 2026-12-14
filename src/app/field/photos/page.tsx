@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useAuth } from "@/context/AuthContext";
-import { isAdminUser, filterVisibleProgramsForUser } from "@/lib/permissions";
+import { isAdminUser, filterVisibleProgramsForUser, canMoveAccomplishmentPhotos } from "@/lib/permissions";
 import {
   Camera,
   MapPin,
@@ -27,6 +27,7 @@ import {
   Square,
   FileArchive,
   FolderDown,
+  FolderInput,
   Loader2,
   User,
   UserCheck,
@@ -43,6 +44,8 @@ import { useMonitorRefresh } from "@/lib/use-monitor-refresh";
 import JSZip from "jszip";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { FieldQrPassGeneratorModal } from "@/components/field/FieldQrPassGeneratorCard";
+import { MovePhotosDialog } from "@/components/field/MovePhotosDialog";
+import { detectPhotoStage } from "@/lib/photo-stage";
 import { formatDate, normalizeBarangayName, DINGALAN_BARANGAYS } from "@/lib/utils";
 import { useOffline } from "@/context/OfflineContext";
 import { offlineDb, queueOfflineTransaction, pushSyncQueue } from "@/lib/dexie";
@@ -81,6 +84,7 @@ export default function PhotosPage() {
 
   // Multi-select for storage cleanup & batch download actions
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
+  const [photosToMove, setPhotosToMove] = useState<typeof photos | null>(null);
   const [isPurgeModalOpen, setIsPurgeModalOpen] = useState(false);
   const [purgeType, setPurgeType] = useState<"SELECTED" | "ALL_APPROVED">("SELECTED");
   const [purging, setPurging] = useState(false);
@@ -149,10 +153,7 @@ export default function PhotosPage() {
     if (photo.photoStage && ["BEFORE", "DURING", "AFTER"].includes(String(photo.photoStage).toUpperCase())) {
       return String(photo.photoStage).toUpperCase() as "BEFORE" | "DURING" | "AFTER";
     }
-    const act = (photo.specificActivity || "").toUpperCase();
-    if (act.includes("[BEFORE]") || act.startsWith("BEFORE:") || act.startsWith("BEFORE -")) return "BEFORE";
-    if (act.includes("[AFTER]") || act.startsWith("AFTER:") || act.startsWith("AFTER -")) return "AFTER";
-    return "DURING";
+    return detectPhotoStage(photo.specificActivity);
   };
 
   useEffect(() => {
@@ -1228,11 +1229,14 @@ export default function PhotosPage() {
     return displayedPhotos.slice(startIndex, startIndex + pageSize);
   }, [displayedPhotos, safeCurrentPage, pageSize]);
 
+  const selectedIds = new Set(selectedPhotoIds);
+  const allDisplayedSelected = displayedPhotos.length > 0 && displayedPhotos.every(p => selectedIds.has(p.id));
   const toggleSelectAll = () => {
-    if (displayedPhotos.length > 0 && selectedPhotoIds.length >= displayedPhotos.length) {
-      setSelectedPhotoIds([]);
+    const displayedIds = new Set<string>(displayedPhotos.map(p => p.id));
+    if (allDisplayedSelected) {
+      setSelectedPhotoIds(prev => prev.filter(id => !displayedIds.has(id)));
     } else {
-      setSelectedPhotoIds(displayedPhotos.map((p) => p.id));
+      setSelectedPhotoIds(prev => [...new Set([...prev, ...displayedIds])]);
     }
   };
 
@@ -1476,7 +1480,7 @@ export default function PhotosPage() {
                   onClick={toggleSelectAll}
                   className="px-2.5 py-1 bg-gov-blue/10 hover:bg-gov-blue/20 text-gov-blue font-bold rounded-lg transition flex items-center space-x-1 cursor-pointer"
                 >
-                  {selectedPhotoIds.length >= displayedPhotos.length && displayedPhotos.length > 0 ? (
+                  {allDisplayedSelected ? (
                     <>
                       <CheckSquare className="w-3.5 h-3.5" />
                       <span>Deselect All</span>
@@ -1714,7 +1718,8 @@ export default function PhotosPage() {
                             ? "bg-gov-blue text-white ring-2 ring-blue-300"
                             : "bg-black/60 text-slate-200 hover:bg-black/80 hover:text-white"
                         }`}
-                        title={isSelected ? "Deselect photo" : "Select photo for download"}
+                        title={isSelected ? "Deselect photo" : "Select photo"}
+                        aria-pressed={isSelected}
                       >
                         {isSelected ? (
                           <CheckSquare className="w-4 h-4 text-gov-goldLight" />
@@ -1981,7 +1986,7 @@ export default function PhotosPage() {
 
       {/* Floating Batch Action Dock when photos are selected */}
       {selectedPhotoIds.length > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700 flex items-center space-x-3 max-w-[95vw]">
+        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700 flex flex-wrap items-center justify-center gap-2 w-max max-w-[95vw]">
           <div className="flex items-center space-x-2 text-xs font-bold whitespace-nowrap">
             <CheckSquare className="w-4 h-4 text-gov-goldLight" />
             <span>
@@ -1991,6 +1996,19 @@ export default function PhotosPage() {
 
           <div className="h-4 w-px bg-slate-700 hidden sm:block" />
 
+          {canMoveAccomplishmentPhotos(user) && (
+            <button type="button" disabled={photosLoading || batchUpdatingPhase} onClick={() => {
+              const marked = photos.filter(p => selectedIds.has(p.id));
+              if (marked.length !== selectedPhotoIds.length) {
+                showToast("The selection changed. Select the photos again.", "error");
+                setSelectedPhotoIds([]);
+                return;
+              }
+              setPhotosToMove(marked);
+            }} className="flex items-center gap-1.5 rounded-xl bg-gov-blue px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50">
+              <FolderInput className="h-4 w-4" /> Move to Work Program
+            </button>
+          )}
           <button
             type="button"
             onClick={() => downloadPhotosAsZip(selectedPhotoIds)}
@@ -2076,6 +2094,16 @@ export default function PhotosPage() {
           )}
         </div>
       )}
+
+      {photosToMove && <MovePhotosDialog photos={photosToMove} programs={visiblePrograms} online={isOnline}
+        onClose={() => setPhotosToMove(null)}
+        onMoved={(count, program) => {
+          setPhotosToMove(null);
+          setSelectedPhotoIds([]);
+          photosMemoryCache.clear();
+          void fetchPhotos(selectedProgramId, selectedBarangayFilter);
+          showToast(count ? `Moved ${count} ${count === 1 ? "photo" : "photos"} to ${program.programCode}.` : "The selected photos are already at this destination.");
+        }} />}
 
       {/* Downloading ZIP Progress Modal */}
       {isDownloadingZip && (

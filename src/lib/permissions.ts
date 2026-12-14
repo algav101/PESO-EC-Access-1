@@ -166,6 +166,12 @@ export function isAssistingDocumentor(user?: { role?: string } | null): boolean 
   return user?.role === "TUPAD_ASSISTING_DOCUMENTOR";
 }
 
+export function canMoveAccomplishmentPhotos(user?: Pick<AuthUser, "role" | "assignedBarangay"> | null): boolean {
+  if (!user) return false;
+  return hasPermission(user.role, "photo.approve") ||
+    (user.role === "TUPAD_COORDINATOR" && Boolean(user.assignedBarangay?.trim()));
+}
+
 /** Closed work programs are hidden from Field Coordinators and Assisting Documentors. */
 export function filterVisibleProgramsForUser<T extends any[]>(
   programs: T,
