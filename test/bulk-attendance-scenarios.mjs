@@ -109,6 +109,29 @@ export async function testBulkAttendance({ db, load, admin, request, route }) {
   assert.notDeepEqual(...timesByPerson);
   assert.equal((await (await call(wholeDayBody)).json()).updatedCount, 0);
   assert.deepEqual(await db.attendanceRecord.findUnique({ where: { id: selectedDate.id } }), selectedDate, "Whole Day must preserve partial attendance");
+  const automatic = (ids, workDay) => call(body(ids, { workDayId: workDay.id, targetDate: workDay.workDate, shiftMode: "AUTO_DAY" }));
+  const selected = ["bulk-pb-0", "bulk-pb-1", "bulk-pb-2"];
+  const partialResult = await (await automatic(selected, nextDay)).json();
+  assert.deepEqual(Object.fromEntries(partialResult.results.map(row => [row.programBeneficiaryId, row.status])), {
+    "bulk-pb-0": "RECORDED", "bulk-pb-1": "COMPLETE", "bulk-pb-2": "SKIPPED",
+  });
+  assert.equal(Object.keys(partialResult.results.find(row => row.status === "RECORDED").attendanceTimes).length, 3);
+  const completed = await db.attendanceRecord.findUniqueOrThrow({ where: { id: selectedDate.id } });
+  assert.equal(completed.morningTimeIn.getTime(), selectedDate.morningTimeIn.getTime());
+  assert.equal((await (await automatic(selected, nextDay)).json()).updatedCount, 0);
+  assert.deepEqual(await db.attendanceRecord.findUnique({ where: { id: completed.id } }), completed);
+  const tenth = await db.workDay.create({ data: { programId: program.id, dayNumber: 10, workDate: "2026-12-10" } });
+  await db.systemSetting.update({ where: { key: "bypass_three_hour_rule" }, data: { value: "enforce_3hr" } });
+  await db.attendanceRecord.create({ data: { programId: program.id, workDayId: tenth.id, programBeneficiaryId: "bulk-pb-1", attendanceDate: tenth.workDate, morningTimeOut: new Date("2026-12-10T10:00:00+08:00") } });
+  const tenthResult = await (await automatic(selected, tenth)).json();
+  assert.equal(tenthResult.updatedCount, 2);
+  assert.equal(tenthResult.results.find(row => row.programBeneficiaryId === "bulk-pb-1").attendanceTimes.MORNING_IN, "2026-12-09T23:00:00.000Z");
+  for (const [slot, start, end] of [["MORNING_IN", "07:00", "07:30"], ["MORNING_OUT", "10:30", "11:00"], ["AFTERNOON_IN", "12:30", "13:00"], ["AFTERNOON_OUT", "16:30", "17:00"]]) {
+    assertTimeInRange(tenthResult.results.find(row => row.programBeneficiaryId === "bulk-pb-0").attendanceTimes[slot], tenth.workDate + "T" + start + ":00+08:00", tenth.workDate + "T" + end + ":00+08:00");
+  }
+  const later = await db.workDay.create({ data: { programId: program.id, dayNumber: 11, workDate: "2026-12-11" } });
+  assert.equal((await automatic(selected, later)).status, 400);
+  assert.equal(await db.attendanceRecord.count({ where: { workDayId: later.id } }), 0);
   const audit = await db.auditLog.findFirst({ where: { action: "ATTENDANCE_RECORDED_FROM_MASTERLIST", entityId: saved.id }, orderBy: { createdAt: "asc" } });
   const metadata = JSON.parse(audit.metadata);
   assert.equal(metadata.attendanceTime, saved.morningTimeIn.toISOString()); assert.equal(metadata.recordedAt, saved.createdAt.toISOString());

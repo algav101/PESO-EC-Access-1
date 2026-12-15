@@ -11,7 +11,8 @@ const calls = [], errors = [];
 let authRole = "PESO_ADMIN";
 let authId = "test-admin";
 let offlineRosterRequests = 0;
-const days = ["2026-11-19", "2026-11-20"].map((workDate, i) => ({ id: `bulk-day-${i + 1}`, programId: "bulk-ui", dayNumber: i + 1, workDate, status: "SCHEDULED" }));
+const days = Array.from({ length: 11 }, (_, i) => ({ id: `bulk-day-${i + 1}`, programId: "bulk-ui", dayNumber: i + 1, workDate: `2026-11-${String(i + 1).padStart(2, "0")}`, status: "SCHEDULED" }));
+let failOnce = true;
 const program = { id: "bulk-ui", programCode: "3RD BATCH TEST", programName: "Synthetic selected attendance", status: "ACTIVE", requiredWorkDays: 10, workDays: days };
 const otherProgram = { ...program, id: "bulk-ui-other", programCode: "OTHER BATCH TEST" };
 const roster = Array.from({ length: 7 }, (_, i) => ({ id: `bulk-ui-${i + 1}`, programId: program.id, designatedNumber: String(i + 1), participationStatus: "ACTIVE", tableNumber: "Table 1", beneficiary: { id: `person-${i}`, fullName: `BULK UI PERSON ${i + 1}`, birthday: "1990-01-02", barangay: "Aplaya", sitio: "Lapu-Lapu", beneficiaryNumber: `UI-${i}` }, qrCodes: [], stubDistributions: [{ status: "DISTRIBUTED" }], orientationAttendance: i === 2 ? [] : [{ status: "PRESENT" }], attendanceRecords: [], payouts: [] }));
@@ -31,14 +32,24 @@ try {
     if (url.pathname.endsWith("/attendance/bulk")) {
       const body = req.postDataJSON(); calls.push(body);
       assert.deepEqual(body.programBeneficiaryIds, ["bulk-ui-1", "bulk-ui-3", "bulk-ui-5"]);
-      assert.equal(body.workDayId, days[1].id); assert.equal(body.targetDate, days[1].workDate); assert.equal(body.shiftMode, calls.length === 1 ? "AFTERNOON_IN" : "MORNING_OUT");
-      const times = calls.length === 1 ? { "bulk-ui-1": "2026-11-20T04:37:12Z", "bulk-ui-5": "2026-11-20T04:58:00Z" } : { "bulk-ui-1": "2026-11-20T02:37:12Z", "bulk-ui-5": "2026-11-20T02:58:00Z" };
-      const field = calls.length === 1 ? "afternoonTimeIn" : "morningTimeOut";
-      for (const id of ["bulk-ui-1", "bulk-ui-5"]) {
-        const person = roster.find((pb) => pb.id === id);
-        person.attendanceRecords = [{ ...person.attendanceRecords[0], workDayId: days[1].id, attendanceDate: days[1].workDate, [field]: times[id], status: "PRESENT" }];
+      const day = days.find(day => day.id === body.workDayId);
+      assert.ok(day && day.dayNumber <= 10);
+      assert.equal(body.targetDate, day.workDate);
+      assert.equal(body.shiftMode, "AUTO_DAY");
+      if (day.dayNumber === 6 && failOnce) {
+        failOnce = false;
+        return reply({ error: "Temporary failure" }, 409);
       }
-      return reply({ success: true, updatedCount: 2, skippedCount: 1, slotLabel: calls.length === 1 ? "Afternoon Time-In (PM IN)" : "Morning Time-Out (AM OUT)", timeRangeLabel: calls.length === 1 ? "12:30–1:00 PM" : "10:30–11:00 AM", workDay: days[1], results: body.programBeneficiaryIds.map((id) => ({ programBeneficiaryId: id, designatedNumber: id.slice(-1), fullName: roster.find((pb) => pb.id === id).beneficiary.fullName, status: id === "bulk-ui-3" ? "SKIPPED" : "RECORDED", attendanceTime: times[id] || null, reason: id === "bulk-ui-3" ? "Orientation attendance must be verified first." : "" })) });
+      const results = body.programBeneficiaryIds.map(id => {
+        const person = roster.find(pb => pb.id === id);
+        const existing = person.attendanceRecords.some(record => record.workDayId === day.id);
+        const skipped = !person.orientationAttendance.length;
+        const status = skipped ? "SKIPPED" : existing ? "COMPLETE" : "RECORDED";
+        const times = { MORNING_IN: day.workDate + "T07:05:00+08:00", MORNING_OUT: day.workDate + "T10:45:00+08:00", AFTERNOON_IN: day.workDate + "T12:45:00+08:00", AFTERNOON_OUT: day.workDate + "T16:45:00+08:00" };
+        if (status === "RECORDED") person.attendanceRecords.push({ workDayId: day.id, attendanceDate: day.workDate, status: "PRESENT" });
+        return { programBeneficiaryId: id, designatedNumber: person.designatedNumber, fullName: person.beneficiary.fullName, status, attendanceTimes: status === "RECORDED" ? times : {}, reason: skipped ? "Orientation attendance must be verified first." : "" };
+      });
+      return reply({ success: true, results });
     }
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method())) throw new Error("Unexpected mocked mutation " + url.pathname);
     if (url.pathname.endsWith("/qr/slots")) return reply({ slots: [] });
@@ -69,36 +80,33 @@ try {
   assert.equal(offlineRosterRequests, initialRequests, "Refocusing after a completed sync must reuse the fresh offline roster");
   const row = (number) => page.locator("tbody tr").filter({ hasText: `BULK UI PERSON ${number}` });
   for (const number of [1, 3, 5]) await row(number).locator('input[type="checkbox"]').check();
-  await page.getByRole("button", { name: "Attendance (3)", exact: true }).last().click();
-  let modal = page.getByRole("dialog", { name: "Attendance for Selected Beneficiaries" });
-  await modal.getByLabel("Attendance Day").selectOption(days[1].id);
+  await page.getByRole("button", { name: "Auto Attendance (3)", exact: true }).last().click();
+  let modal = page.getByRole("dialog", { name: /Automatic Attendance/ });
+  assert.equal(await modal.getByRole("combobox").count(), 0);
   await modal.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(calls.length, 0, "cancel must not record attendance");
   assert.equal(await page.getByRole("button", { name: /Previous Selection/ }).count(), 0, "cancel must not replace attendance history");
-  await page.getByRole("button", { name: "Attendance (3)", exact: true }).last().click();
-  modal = page.getByRole("dialog", { name: "Attendance for Selected Beneficiaries" });
-  await modal.getByLabel("Attendance Day").selectOption(days[1].id);
-  for (const [slot, label] of [["MORNING_IN", "6:30–7:00 AM"], ["MORNING_OUT", "10:30–11:00 AM"], ["AFTERNOON_IN", "12:30–1:00 PM"], ["AFTERNOON_OUT", "4:30–5:00 PM"], ["WHOLE_DAY", "7:00 AM–5:00 PM"]]) {
-    await modal.getByLabel("Attendance Shift").selectOption(slot);
-    assert.match(await modal.getByTestId("masterlist-attendance-time").innerText(), new RegExp(`2026-11-20.*${label}`));
-  }
-  await modal.getByLabel("Attendance Shift").selectOption("AFTERNOON_IN");
-  await modal.getByLabel("Remarks (Optional)").fill("Synthetic multi-selection test");
+  await page.getByRole("button", { name: "Auto Attendance (3)", exact: true }).last().click();
+  modal = page.getByRole("dialog", { name: /Automatic Attendance/ });
+  await modal.getByLabel("Remarks (optional)").fill("Synthetic multi-selection test");
   await page.setViewportSize({ width: 390, height: 844 });
   const bounds = await modal.boundingBox(); assert.ok(bounds.width <= 390 && bounds.height <= 844 && bounds.y >= 0, "modal must fit mobile screen");
   fs.mkdirSync("node_modules/.cache", { recursive: true });
   await page.screenshot({ path: "node_modules/.cache/bulk-attendance-mobile.png", animations: "disabled" });
-  await modal.getByRole("button", { name: "Record Attendance (3)", exact: true }).click();
-  await modal.getByRole("status").filter({ hasText: "2 recorded · 1 skipped" }).waitFor();
+  const record = () => modal.getByRole("button", { name: "Record automatic attendance", exact: true });
+  await record().click();
+  await modal.getByRole("alert").filter({ hasText: "Day 6: Temporary failure" }).waitFor();
+  await modal.getByRole("button", { name: "Resume attendance" }).click();
+  await modal.getByRole("status").filter({ hasText: "10 of 10 scheduled days processed" }).waitFor();
+  await modal.getByRole("button", { name: /^Day 10 .*2 recorded .*1 skipped/ }).click();
   await modal.getByText("Orientation attendance must be verified first.", { exact: true }).waitFor();
-  await modal.getByText("Attendance recorded · 12:37:12 PM (Philippine time)", { exact: true }).waitFor();
-  await modal.getByText("Attendance recorded · 12:58:00 PM (Philippine time)", { exact: true }).waitFor();
-  assert.equal(calls.length, 1); assert.equal(calls[0].remarks, "Synthetic multi-selection test");
+  assert.deepEqual(calls.map(call => call.workDayId), [...days.slice(0, 6), ...days.slice(5, 10)].map(day => day.id));
+  assert.equal(calls[0].remarks, "Synthetic multi-selection test");
   await modal.getByRole("button", { name: "Done", exact: true }).click();
   assert.equal(await row(1).locator('input[type="checkbox"]').isChecked(), false);
   assert.equal(await row(3).locator('input[type="checkbox"]').isChecked(), true, "skipped beneficiaries should stay selected for review");
   assert.equal(await row(5).locator('input[type="checkbox"]').isChecked(), false);
-  assert.match(await row(1).innerText(), /1\s*\/\s*10 Days/);
+  assert.match(await row(1).innerText(), /10\s*\/\s*10 Days/);
   // Restore the exact previous group, replacing unrelated current selections.
   const previous = () => page.getByRole("button", { name: "Previous Selection (3)", exact: true });
   await page.setViewportSize({ width: 1440, height: 1050 });
@@ -106,16 +114,15 @@ try {
   await previous().click();
   for (const number of [1, 3, 5]) assert.equal(await row(number).locator('input[type="checkbox"]').isChecked(), true);
   assert.equal(await row(2).locator('input[type="checkbox"]').isChecked(), false, "restore must not merge unrelated selected beneficiaries");
-  assert.equal(calls.length, 1, "restoring selection must not record attendance automatically");
-  await page.getByRole("button", { name: "Attendance (3)", exact: true }).last().click();
-  modal = page.getByRole("dialog", { name: "Attendance for Selected Beneficiaries" });
-  await modal.getByLabel("Attendance Day").selectOption(days[1].id);
-  await modal.getByLabel("Attendance Shift").selectOption("MORNING_OUT");
-  await modal.getByRole("button", { name: "Record Attendance (3)", exact: true }).click();
-  await modal.getByRole("status").filter({ hasText: "2 recorded · 1 skipped" }).waitFor();
+  assert.equal(calls.length, 11, "restoring selection must not record attendance automatically");
+  await page.getByRole("button", { name: "Auto Attendance (3)", exact: true }).last().click();
+  modal = page.getByRole("dialog", { name: /Automatic Attendance/ });
+  await record().click();
+  await modal.getByRole("status").filter({ hasText: "10 of 10 scheduled days processed" }).waitFor();
+  await modal.getByRole("button", { name: /^Day 10 .*2 already complete/ }).waitFor();
   await modal.getByRole("button", { name: "Previous Selection", exact: true }).click();
   await modal.waitFor({ state: "hidden" });
-  assert.equal(calls.length, 2, "the next shift must use only the previous beneficiaries after explicit submission");
+  assert.equal(calls.length, 21, "the next run must use only the previous beneficiaries after explicit submission");
   await page.getByRole("button", { name: "Clear (3)", exact: true }).click();
   await page.reload({ waitUntil: "networkidle" });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -136,20 +143,20 @@ try {
   roster[0].participationStatus = "REPLACED";
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Previous Selection (2)", exact: true }).click();
-  await page.getByRole("button", { name: "Attendance (2)", exact: true }).last().click();
+  await page.getByRole("button", { name: "Auto Attendance (2)", exact: true }).last().click();
   await page.getByRole("dialog").getByRole("button", { name: "Cancel", exact: true }).click();
-  assert.equal(calls.length, 2, "restoring a group must exclude inactive members without sending attendance");
+  assert.equal(calls.length, 21, "restoring a group must exclude inactive members without sending attendance");
   roster[0].participationStatus = "ACTIVE";
   await page.setViewportSize({ width: 1440, height: 1050 });
   for (const role of ["PESO_STAFF", "DOMAIN_MASTER", "DOLE_COORDINATOR"]) {
     authRole = role;
     await page.goto(`${base}/beneficiaries?programId=bulk-ui`, { waitUntil: "networkidle" });
     await row(1).locator('input[type="checkbox"]').check();
-    const buttons = page.getByRole("button", { name: /^Attendance \(\d+\)$/ });
+    const buttons = page.getByRole("button", { name: /^Auto Attendance \(\d+\)$/ });
     if (["PESO_STAFF", "DOMAIN_MASTER"].includes(role)) {
       assert.ok(await buttons.count() > 0, `${role} must see Attendance`);
       await buttons.last().click();
-      await page.getByRole("dialog", { name: "Attendance for Selected Beneficiaries" }).waitFor();
+      await page.getByRole("dialog", { name: /Automatic Attendance/ }).waitFor();
       await page.getByRole("button", { name: "Close attendance", exact: true }).click();
     } else {
       assert.equal(await buttons.count(), 0, `${role} must not see masterlist Attendance`);
@@ -157,5 +164,5 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log("Bulk attendance browser passed: multiple shifts, exact previous-selection restoration, skipped members retained, unrelated selections replaced, refresh persistence, program/account isolation, inactive members excluded, role checks and mobile modal. All APIs mocked.");
+  console.log("Bulk attendance browser passed: ten automatic days, resume after interruption, exact previous-selection restoration, skipped members retained, unrelated selections replaced, refresh persistence, program/account isolation, inactive members excluded, role checks and mobile modal. All APIs mocked.");
 } finally { await browser.close(); }

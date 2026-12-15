@@ -1,6 +1,7 @@
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { randomInt } from "crypto";
+import type { AttendanceRecord } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { canRecordMasterlistAttendance } from "@/lib/permissions";
@@ -10,6 +11,31 @@ import { getMasterlistAttendanceRange, MASTERLIST_ATTENDANCE_RANGES, WHOLE_DAY_R
 
 class BulkAttendanceError extends Error {
   constructor(message: string, public status = 400) { super(message); }
+}
+
+const dailySlots: AttendanceSlot[] = ["MORNING_IN", "MORNING_OUT", "AFTERNOON_IN", "AFTERNOON_OUT"];
+
+// Work backwards so an existing OUT can constrain a missing IN. Then sample
+// forwards so every newly assigned time also respects the preceding punch.
+function planMissingTimes(workDate: string, record: AttendanceRecord | undefined, enforceDuration: boolean) {
+  const bounds = dailySlots.map((slot) => {
+    const saved = record?.[ATTENDANCE_FIELDS[slot]]?.getTime();
+    const { start, end } = getMasterlistAttendanceRange(workDate, slot, true);
+    return { slot, saved, min: saved ?? start.getTime(), max: saved ?? end.getTime() };
+  });
+  const gapBefore = (index: number) => enforceDuration && index % 2 === 1 ? 3 * 60 * 60 * 1000 : 1;
+  for (let i = bounds.length - 2; i >= 0; i--) {
+    bounds[i].max = Math.min(bounds[i].max, bounds[i + 1].max - gapBefore(i + 1));
+  }
+  const times: Partial<Record<AttendanceSlot, Date>> = {};
+  let previous = -Infinity;
+  for (const [i, bound] of bounds.entries()) {
+    const min = Math.max(bound.min, previous + gapBefore(i));
+    if (min > bound.max) return null;
+    previous = bound.saved ?? randomInt(min, bound.max + 1);
+    if (bound.saved === undefined) times[bound.slot] = new Date(previous);
+  }
+  return times;
 }
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
@@ -22,10 +48,11 @@ export async function POST(request: Request, { params }: { params: { id: string 
       || body.programBeneficiaryIds.some((id: unknown) => typeof id !== "string" || !id.trim())) throw new BulkAttendanceError("Select between 1 and 2,000 valid beneficiaries.");
     const ids = [...new Set(body.programBeneficiaryIds as string[])];
     if (typeof body.workDayId !== "string" || !body.workDayId || typeof body.targetDate !== "string") throw new BulkAttendanceError("Choose an attendance day and date.");
-    const wholeDay = body.shiftMode === "WHOLE_DAY";
+    const automatic = body.shiftMode === "AUTO_DAY";
+    const wholeDay = automatic || body.shiftMode === "WHOLE_DAY";
     if (!wholeDay && (typeof body.shiftMode !== "string" || !Object.prototype.hasOwnProperty.call(ATTENDANCE_FIELDS, body.shiftMode))) throw new BulkAttendanceError("Choose an attendance shift or Whole Day.");
     if (body.remarks !== undefined && (typeof body.remarks !== "string" || body.remarks.length > 1000)) throw new BulkAttendanceError("Remarks must be at most 1,000 characters.");
-    const slots: AttendanceSlot[] = wholeDay ? ["MORNING_IN", "MORNING_OUT", "AFTERNOON_IN", "AFTERNOON_OUT"] : [body.shiftMode];
+    const slots: AttendanceSlot[] = wholeDay ? dailySlots : [body.shiftMode];
     const now = getPhilippineTime().now;
     const result = await prisma.$transaction(async (tx) => {
       // Serialize against roster imports and start-date edits for this program.
@@ -39,6 +66,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
       if (program.status !== "ACTIVE") throw new BulkAttendanceError("Attendance can only be recorded for an active program.", 409);
       const day = program.workDays[0];
       if (!day || day.status === "CANCELLED") throw new BulkAttendanceError("The selected attendance day is unavailable in this program.", 409);
+      if (automatic && (day.dayNumber < 1 || day.dayNumber > 10)) throw new BulkAttendanceError("Automatic attendance covers Day 1 through Day 10 only.");
       if (day.workDate !== body.targetDate) throw new BulkAttendanceError("Work schedule changed. Reopen Attendance and choose the updated day.", 409);
       const people = await tx.programBeneficiary.findMany({ where: { programId: params.id, id: { in: ids } }, include: {
         beneficiary: { select: { fullName: true, barangay: true, sitio: true } },
@@ -54,10 +82,12 @@ export async function POST(request: Request, { params }: { params: { id: string 
         if (!["ACTIVE", "ENROLLED", "FLAGGED_FOR_REPLACEMENT"].includes(pb.participationStatus)) reason = "Inactive or replaced beneficiary.";
         else if (pb.originalBeneficiary && !pb.orientationAttendance.length) reason = "Orientation attendance must be verified first.";
         else if (existing && existing.attendanceDate !== day.workDate) reason = "Existing attendance belongs to the previous schedule date; review it first.";
-        else if (slots.some((slot) => existing?.[ATTENDANCE_FIELDS[slot]])) reason = wholeDay
+        else if (automatic && existing?.status === "ABSENT") reason = "Already marked absent.";
+        else if (!automatic && slots.some((slot) => existing?.[ATTENDANCE_FIELDS[slot]])) reason = wholeDay
           ? "Attendance already exists for this day. Use an individual shift to add a missing time."
           : "This attendance shift is already recorded; the original timestamp was kept.";
-        return { programBeneficiaryId: pb.id, designatedNumber: pb.designatedNumber, fullName: pb.beneficiary.fullName, status: reason ? "SKIPPED" : "PENDING", reason, attendanceTime: null as string | null, attendanceTimes: {} as Partial<Record<AttendanceSlot, string>> };
+        const complete = automatic && slots.every((slot) => existing?.[ATTENDANCE_FIELDS[slot]]);
+        return { programBeneficiaryId: pb.id, designatedNumber: pb.designatedNumber, fullName: pb.beneficiary.fullName, status: reason ? "SKIPPED" : complete ? "COMPLETE" : "PENDING", reason, attendanceTime: null as string | null, attendanceTimes: {} as Partial<Record<AttendanceSlot, string>> };
       });
       const byId = new Map(results.map((row) => [row.programBeneficiaryId, row]));
       const eligible = people.filter((pb) => byId.get(pb.id)!.status === "PENDING").map((pb) => {
@@ -65,12 +95,15 @@ export async function POST(request: Request, { params }: { params: { id: string 
         const wp = program.tupadWorkPrograms.find((wp) => wp.barangay.toUpperCase() === brgy || wp.projectLocation?.toUpperCase() === brgy);
         const items = wp?.items.filter((item) => item.dayNumber === day.dayNumber) || [];
         const item = (sitio ? items.find((item) => item.area.toUpperCase().includes(sitio)) : undefined) || items[0];
-        return { pb, assignment: { programBeneficiaryId: pb.id, workProgramItemId: item?.id, workArea: item?.area, activityName: item?.specificActivities } };
+        const times = automatic ? planMissingTimes(day.workDate, pb.attendanceRecords[0], enforceDuration) : null;
+        if (automatic && !times) byId.get(pb.id)!.reason = "Existing punches conflict with the shift schedule. Review this day.";
+        return { pb, times, assignment: { programBeneficiaryId: pb.id, workProgramItemId: item?.id, workArea: item?.area, activityName: item?.specificActivities } };
       });
       for (const slot of slots) {
         const field = ATTENDANCE_FIELDS[slot];
         const timeRange = getMasterlistAttendanceRange(day.workDate, slot, wholeDay);
-        const rows = eligible.flatMap(({ pb, assignment }) => {
+        const rows = eligible.flatMap(({ pb, times, assignment }) => {
+          if (automatic) return times?.[slot] ? [{ ...assignment, slotTime: times[slot] }] : [];
           const slotTime = new Date(randomInt(timeRange.start.getTime() / 1000, timeRange.end.getTime() / 1000 + 1) * 1000);
           const existing = pb.attendanceRecords[0];
           const timeIn = slot === "MORNING_OUT" ? existing?.morningTimeIn : slot === "AFTERNOON_OUT" ? existing?.afternoonTimeIn : null;
@@ -105,7 +138,7 @@ export async function POST(request: Request, { params }: { params: { id: string 
         row.reason ||= "Already recorded by another request or the schedule changed; original data was kept.";
       }
       const updatedCount = results.filter((row) => row.status === "RECORDED").length;
-      return { success: true, updatedCount, skippedCount: ids.length - updatedCount,
+      return { success: true, updatedCount, skippedCount: results.filter((row) => row.status === "SKIPPED").length,
         workDay: { id: day.id, dayNumber: day.dayNumber, workDate: day.workDate }, slot: body.shiftMode,
         slotLabel: wholeDay ? "Whole Day" : ATTENDANCE_SLOT_LABELS[slots[0]], timeRangeLabel: wholeDay ? WHOLE_DAY_RANGE_LABEL : MASTERLIST_ATTENDANCE_RANGES[slots[0]].label, results };
     }, { timeout: 30000, maxWait: 5000, isolationLevel: wholeDay ? "Serializable" : undefined });

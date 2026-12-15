@@ -109,7 +109,7 @@ function BeneficiariesMasterlistContent() {
   const openBulkAttendance = () => {
     const program = programs.find((p) => p.id === selectedProgram);
     if (!canRecordBulkAttendance || !selectedProgram || !selectedPbIds.length) return;
-    setAttendanceSelection({ programId: selectedProgram, programName: [program?.programCode, program?.programName].filter(Boolean).join(" ? "), ids: [...selectedPbIds] });
+    setAttendanceSelection({ programId: selectedProgram, programName: [program?.programCode, program?.programName].filter(Boolean).join(" · "), ids: [...selectedPbIds] });
   };
   const [batchLoading, setBatchLoading] = useState(false);
   const [confirmModalAction, setConfirmModalAction] = useState<string | null>(null);
@@ -996,7 +996,7 @@ function BeneficiariesMasterlistContent() {
 
                   {canRecordBulkAttendance && (
                     <button type="button" onClick={openBulkAttendance} className="px-3 py-1.5 bg-sky-700 hover:bg-sky-800 text-white font-bold text-[11px] rounded-lg flex items-center gap-1.5">
-                      <CalendarCheck className="w-3.5 h-3.5" /><span>Attendance ({selectedPbIds.length})</span>
+                      <CalendarCheck className="w-3.5 h-3.5" /><span>Auto Attendance ({selectedPbIds.length})</span>
                     </button>
                   )}
 
@@ -1314,7 +1314,7 @@ function BeneficiariesMasterlistContent() {
 
               {canRecordBulkAttendance && (
                 <button type="button" onClick={openBulkAttendance} className="px-3 py-2 bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5">
-                  <CalendarCheck className="w-3.5 h-3.5" /><span>Attendance ({selectedPbIds.length})</span>
+                  <CalendarCheck className="w-3.5 h-3.5" /><span>Auto Attendance ({selectedPbIds.length})</span>
                 </button>
               )}
 
